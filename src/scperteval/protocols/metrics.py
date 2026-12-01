@@ -478,8 +478,8 @@ def energy_distance(gt, prediction, ctx):
     Returns
     -------
     float
-        Energy distance >= 0; 0 is perfect (identical distributions).
-        Returns ``nan`` if either population is empty.
+        Unbiased energy distance (may be slightly negative due to estimation variance);
+        0 is perfect (identical distributions). Returns ``nan`` if either population is empty.
     """
     if len(gt) == 0 or len(prediction) == 0:
         return float("nan")
@@ -494,7 +494,7 @@ def energy_distance(gt, prediction, ctx):
 @_metric("population", "lower", 0.0)
 @_doc(params=_POPULATION)
 def unbiased_mmd_median(gt, prediction, ctx):
-    r"""Unbiased RBF-MMD² with median-heuristic bandwidth (Gretton 2012).
+    r"""Unbiased RBF-MMD² with reference median-heuristic bandwidth (Gretton 2012).
 
     .. math::
 
@@ -504,7 +504,10 @@ def unbiased_mmd_median(gt, prediction, ctx):
         - \frac{2}{nm} \sum_{i,j} k(x_i, y_j)
 
     with :math:`k(x,y) = \exp(-\|x-y\|^2 / 2\sigma^2)` and :math:`\sigma` the median
-    pairwise Euclidean distance over the pooled sample.
+    pairwise off-diagonal Euclidean distance over the ground-truth sample :math:`X`
+    (falling back to the median over positive off-diagonal distances in :math:`X` when
+    ties make the full median zero, and :math:`\sigma = 1` when :math:`X` is constant),
+    keeping the RKHS kernel fixed across candidate predictions and calibration controls.
 
     Parameters
     ----------
@@ -521,14 +524,14 @@ def unbiased_mmd_median(gt, prediction, ctx):
     X = gt.astype(np.float64)
     Y = prediction.astype(np.float64)
     nx, ny = len(X), len(Y)
-    pooled = np.vstack([X, Y])
-    euc = np.sqrt(_sq_dists(pooled, pooled))
-    n = euc.shape[0]
-    sigma = float(np.median(euc[~np.eye(n, dtype=bool)]))
+    sq_xx = _sq_dists(X, X)
+    off_euc = np.sqrt(sq_xx[~np.eye(nx, dtype=bool)])
+    sigma = float(np.median(off_euc))
     if sigma <= 0:
-        return 0.0
+        pos_euc = off_euc[off_euc > 0]
+        sigma = float(np.median(pos_euc)) if pos_euc.size > 0 else 1.0
     gamma = 1.0 / (2.0 * sigma * sigma)
-    k_xx = np.exp(-gamma * _sq_dists(X, X))
+    k_xx = np.exp(-gamma * sq_xx)
     k_yy = np.exp(-gamma * _sq_dists(Y, Y))
     k_xy = np.exp(-gamma * _sq_dists(X, Y))
     xx = (k_xx.sum() - np.trace(k_xx)) / (nx * (nx - 1))

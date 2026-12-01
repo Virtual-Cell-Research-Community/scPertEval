@@ -172,3 +172,53 @@ def test_scalar_metrics_on_non_identical_profiles():
     gt_r2 = np.array([2.0, 4.0, 6.0, 8.0])
     assert M.clipped_r2(gt_r2, 3 * gt_r2 - 10, None) == pytest.approx(0.0)  # raw r2 is -3.0
     assert M.explained_variance(gt, gt + 10.0, None) == pytest.approx(1.0)  # invariant to constant shift
+
+
+def test_unbiased_mmd_median_uses_candidate_independent_reference_bandwidth():
+    """Bandwidth comes from ground truth X alone, so competing candidates share one RKHS kernel."""
+    rng = np.random.default_rng(7)
+    gt = rng.normal(loc=2.0, scale=0.5, size=(30, 8))
+    pos = rng.normal(loc=2.0, scale=0.5, size=(30, 8))
+    # Large sparse/zero-dominated negative pool (>75% zero rows) previously collapsed pooled
+    # median sigma to 0.0 and awarded s_neg = 0.0 < s_pos, inverting DRF to -1.0.
+    neg = np.zeros((400, 8))
+    neg[:40] = rng.normal(loc=0.0, scale=0.5, size=(40, 8))
+
+    s_pos = M.unbiased_mmd_median(gt, pos, None)
+    s_neg = M.unbiased_mmd_median(gt, neg, None)
+    assert s_neg > 0.2
+    assert s_pos < s_neg
+
+    # Adding far-away variance to a candidate must not shrink its MMD via bandwidth inflation.
+    sq_xx = M._sq_dists(gt, gt)
+    sigma_gt = float(np.median(np.sqrt(sq_xx[~np.eye(len(gt), dtype=bool)])))
+    gamma = 1.0 / (2.0 * sigma_gt * sigma_gt)
+    k_xx = np.exp(-gamma * sq_xx)
+    k_yy = np.exp(-gamma * M._sq_dists(neg, neg))
+    k_xy = np.exp(-gamma * M._sq_dists(gt, neg))
+    expected_neg = (
+        (k_xx.sum() - np.trace(k_xx)) / (len(gt) * (len(gt) - 1))
+        + (k_yy.sum() - np.trace(k_yy)) / (len(neg) * (len(neg) - 1))
+        - 2.0 * k_xy.mean()
+    )
+    assert s_neg == pytest.approx(expected_neg)
+
+
+def test_unbiased_mmd_median_penalises_collapsed_distant_predictions():
+    """Zero within-population spread must never return 0.0 when X and Y differ."""
+    zeros = np.zeros((12, 4))
+    near = np.full((12, 4), 0.5)
+    far = np.full((12, 4), 3.0)
+
+    assert M.unbiased_mmd_median(zeros, zeros.copy(), None) == pytest.approx(0.0)
+    score_near = M.unbiased_mmd_median(zeros, near, None)
+    score_far = M.unbiased_mmd_median(zeros, far, None)
+    assert 0.0 < score_near < score_far
+
+    # Sparse ground truth with >50% identical zero cells still extracts positive reference scale.
+    sparse_gt = np.zeros((20, 4))
+    sparse_gt[:5] = np.array(
+        [[1.0, 2.0, 0.5, 1.5], [1.2, 1.8, 0.7, 1.3], [0.8, 2.2, 0.4, 1.7], [1.5, 1.5, 0.6, 1.1], [0.9, 2.1, 0.5, 1.6]]
+    )
+    collapsed_pred = np.full((80, 4), 5.0)
+    assert M.unbiased_mmd_median(sparse_gt, collapsed_pred, None) > 0.5
