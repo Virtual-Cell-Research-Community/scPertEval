@@ -290,31 +290,57 @@ class Context:
         )
 
     def _ensure_reference_sums(self):
-        """Cache the reference's column sums and sums-of-squares once.
+        """Cache centered reference column sums and sums-of-squares once.
 
-        Leave-one-out moments are then an O(target cells) subtraction rather than a
-        re-densify per perturbation.
+        Shifting by the global reference mean (exact on constant columns) avoids one-pass
+        ``E[X^2] - E[X]^2`` cancellation while keeping leave-one-out moments O(target cells).
         """
 
         def compute():
             X = self.reference().cells
-            return (X.sum(0), np.einsum("ij,ij->j", X, X), len(X))
+            n = len(X)
+            if n == 0:
+                z = np.zeros(X.shape[1], dtype=np.float64)
+                return (z, z, z, 0)
+            m0 = X.mean(0)
+            const = X.min(0) == X.max(0)
+            if const.any():
+                m0 = m0.copy()
+                m0[const] = X[0, const]
+            D = X - m0
+            return (m0, D.sum(0), np.einsum("ij,ij->j", D, D), n)
 
         return _once(self._store, ("reference_sums", ()), compute)
 
     def _reference_moments(self, pert):
-        total, totalsq, n = self._ensure_reference_sums()
+        m0, total_d, totalsq_d, n = self._ensure_reference_sums()
         keep = self.reference().keep(pert)
         if keep is None:
-            s, sq, k = total, totalsq, n
+            sd, sqd, k = total_d, totalsq_d, n
         else:
-            Xp = self.reference().cells[~keep]
-            s = total - Xp.sum(0)
-            sq = totalsq - np.einsum("ij,ij->j", Xp, Xp)
             k = int(keep.sum())
-        mean = s / k
-        var = np.maximum((sq / k - mean * mean) * (k / max(k - 1, 1)), 0.0)
-        return mean, var, k
+            if k == 0:
+                g = m0.shape[0]
+                return np.full(g, np.nan, dtype=np.float64), np.full(g, np.nan, dtype=np.float64), 0
+            Dp = self.reference().cells[~keep] - m0
+            sd = total_d - Dp.sum(0)
+            sqd = totalsq_d - np.einsum("ij,ij->j", Dp, Dp)
+        if k == 0:
+            g = m0.shape[0]
+            return np.full(g, np.nan, dtype=np.float64), np.full(g, np.nan, dtype=np.float64), 0
+        if k == 1:
+            row = self.reference().cells[0] if keep is None else self.reference().cells[keep][0]
+            return row.copy() + 0.0, np.zeros_like(m0), 1
+        mean = m0 + sd / k
+        var = np.maximum((sqd - (sd * sd) / k) / (k - 1), 0.0)
+        floor = max(n, 64) * 8.0 * np.finfo(np.float64).eps * (totalsq_d / (k - 1))
+        suspect = (totalsq_d > 0.0) & (var <= floor)
+        if suspect.any():
+            X_sub = self.reference().cells[:, suspect] if keep is None else self.reference().cells[keep][:, suspect]
+            mean = mean.copy()
+            var = var.copy()
+            mean[suspect], var[suspect], _ = _moments(X_sub)
+        return mean + 0.0, var, k
 
     def scope(self):
         """The prepare-scoped view a ``@cached`` dataset computation is given.

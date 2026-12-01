@@ -177,3 +177,163 @@ def test_moment_capability_dispatches_through_cache():
             assert np.allclose(de.statistic, expected.statistic, equal_nan=True)
     finally:
         DE_METHODS._items.pop("spy_moment", None)
+
+
+def test_moments_and_ttest_float32_constant_columns_no_cancellation():
+    """Constant non-zero float32/float64 columns (dense and sparse) must produce exact 0.0 variance
+    and deterministic t=0, p=1 against zero or identical-constant references — never IEEE-754 ULP roulette."""
+    import scipy.sparse as sp
+
+    rng = np.random.default_rng(42)
+    vals = np.concatenate(
+        [
+            np.array([0.0, 1e-4, 1e-3, 1e-2, 0.1, 0.3, 1.0, 1.2345, 3.14159], dtype=np.float32),
+            rng.uniform(1e-5, 10.0, size=100).astype(np.float32),
+        ]
+    )
+    Xt32 = np.broadcast_to(vals, (53, len(vals))).copy()
+    Xr32_zero = np.zeros((107, len(vals)), dtype=np.float32)
+    Xr32_same = np.broadcast_to(vals, (107, len(vals))).copy()
+    Xt64 = Xt32.astype(np.float64)
+    Xr64_zero = Xr32_zero.astype(np.float64)
+    Xr64_same = Xr32_same.astype(np.float64)
+
+    for Xt in (Xt32, Xt64, sp.csr_matrix(Xt32), sp.csr_matrix(Xt64), sp.csc_matrix(Xt32)):
+        m, v, n = _moments(Xt)
+        assert m.dtype == np.float64
+        assert v.dtype == np.float64
+        assert n == 53
+        np.testing.assert_array_equal(m, vals.astype(np.float64))
+        np.testing.assert_array_equal(v, np.zeros_like(m))
+
+        for Xr in (Xr32_zero, Xr64_zero, sp.csr_matrix(Xr32_zero), Xr32_same, Xr64_same, sp.csr_matrix(Xr32_same)):
+            res = DE_METHODS["t-test"](Xt, Xr)
+            over = de_ttest_overestim(Xt, Xr)
+            for out in (res, over):
+                np.testing.assert_array_equal(out.statistic, np.zeros(len(vals)))
+                np.testing.assert_array_equal(out.pvalue, np.ones(len(vals)))
+                np.testing.assert_array_equal(out.pvalue_adj, np.ones(len(vals)))
+
+
+def test_moments_sparse_dense_and_scipy_equivalence():
+    """Two-pass float64 _moments and de_ttest agree across dense/sparse float32 & float64,
+    shifted high-offset distributions, uncanonical duplicate CSRs, and scipy.stats.ttest_ind."""
+    import scipy.sparse as sp
+    from scipy import stats
+
+    rng = np.random.default_rng(11)
+    # Mix sparse log1p-Poisson expression in float32 with zero-variance background genes.
+    Xt32 = np.zeros((60, 80), dtype=np.float32)
+    Xr32 = np.zeros((90, 80), dtype=np.float32)
+    Xt32[:, :60] = np.log1p(rng.poisson(1.2, size=(60, 60))).astype(np.float32)
+    Xr32[:, :60] = np.log1p(rng.poisson(0.8, size=(90, 60))).astype(np.float32)
+    Xt32[:, 60:70] = rng.uniform(1e-4, 0.05, size=10).astype(np.float32)  # constant lifted leakage vs 0 ref
+
+    Xt64, Xr64 = Xt32.astype(np.float64), Xr32.astype(np.float64)
+    ref_scipy = stats.ttest_ind(Xt64[:, :60], Xr64[:, :60], axis=0, equal_var=False)
+
+    base = DE_METHODS["t-test"](Xt64, Xr64)
+    np.testing.assert_allclose(base.statistic[:60], ref_scipy.statistic, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(base.pvalue[:60], ref_scipy.pvalue, rtol=1e-11, atol=1e-15)
+    np.testing.assert_array_equal(base.statistic[60:], 0.0)
+    np.testing.assert_array_equal(base.pvalue[60:], 1.0)
+
+    for Xt in (Xt32, sp.csr_matrix(Xt32), sp.csc_matrix(Xt32), sp.coo_matrix(Xt32), sp.csr_array(Xt64)):
+        for Xr in (Xr32, sp.csr_matrix(Xr32), sp.csc_matrix(Xr64)):
+            got = DE_METHODS["t-test"](Xt, Xr)
+            np.testing.assert_allclose(got.statistic, base.statistic, rtol=1e-13, atol=1e-14)
+            np.testing.assert_allclose(got.pvalue, base.pvalue, rtol=1e-12, atol=1e-15)
+
+    # Large-offset shifted float64 columns where one-pass E[X^2] - E[X]^2 loses all precision:
+    Xs_t = 1e6 + 1e-3 * rng.standard_normal((50, 20))
+    Xs_r = 1e6 + 5e-4 + 1e-3 * rng.standard_normal((70, 20))
+    expected_s = stats.ttest_ind(Xs_t, Xs_r, axis=0, equal_var=False)
+    for wrapper in (np.asarray, sp.csr_matrix):
+        got_s = DE_METHODS["t-test"](wrapper(Xs_t), wrapper(Xs_r))
+        np.testing.assert_allclose(got_s.statistic, expected_s.statistic, rtol=1e-9, atol=1e-9)
+        np.testing.assert_allclose(got_s.pvalue, expected_s.pvalue, rtol=1e-8, atol=1e-15)
+
+    # Uncanonical CSR with duplicate coordinates and explicit stored zeros:
+    Xd = np.array([[0.0, 0.375, 1.5], [0.0, 0.375, 0.0], [0.0, 0.375, 3.0]], dtype=np.float64)
+    X_dup = sp.csr_matrix(
+        (
+            np.array([0.125, 0.25, 1.5, 0.0, 0.0, 0.375, 0.375, 3.0]),
+            np.array([1, 1, 2, 0, 0, 1, 1, 2]),
+            np.array([0, 4, 6, 8]),
+        ),
+        shape=(3, 3),
+    )
+    X_dup.has_canonical_format = False
+    md, vd, nd = _moments(Xd)
+    ms, vs, ns = _moments(X_dup)
+    assert nd == ns == 3
+    np.testing.assert_allclose(ms, md, rtol=1e-15, atol=0.0)
+    np.testing.assert_allclose(vs, vd, rtol=1e-15, atol=0.0)
+    assert vs[0] == 0.0 and vs[1] == 0.0
+
+    # Degenerate n=0 and n=1 cell counts + tiny non-zero variance (no se2**2 underflow in df):
+    m0, v0, n0 = _moments(np.empty((0, 4), dtype=np.float32))
+    assert n0 == 0 and np.isnan(m0).all() and np.isnan(v0).all()
+    m1, v1, n1 = _moments(sp.csr_matrix(np.array([[0.0, 2.5]], dtype=np.float32)))
+    assert n1 == 1 and np.array_equal(m1, [0.0, 2.5]) and np.array_equal(v1, [0.0, 0.0])
+    tiny = ttest_from_moments(
+        np.array([2e-100], dtype=np.float64),
+        np.array([1e-200], dtype=np.float64),
+        50,
+        np.array([0.0], dtype=np.float64),
+        np.array([1e-200], dtype=np.float64),
+        50,
+    )
+    expected_df = 98.0
+    expected_t = 2e-100 / np.sqrt(2e-200 / 50)
+    np.testing.assert_allclose(tiny.statistic, [expected_t], rtol=1e-13)
+    np.testing.assert_allclose(tiny.pvalue, [2.0 * stats.t.sf(expected_t, expected_df)], rtol=1e-12)
+
+
+def test_context_leave_one_out_reference_moments_avoid_cancellation():
+    """Cached leave-one-out reference moments match direct two-pass _moments on constant and
+    perturbation-exclusive columns without E[X^2] - E[X]^2 cancellation."""
+    from scperteval.context import Context
+    from scperteval.dataset import Dataset
+    from scperteval.types import RunConfig
+
+    rng = np.random.default_rng(19)
+    const_vals = rng.uniform(0.01, 5.0, size=40)
+    ctrl = np.zeros((60, 120), dtype=np.float64)
+    # Cols 0..39: globally constant across pertA & pertB
+    # Cols 40..79: active in pertA, constant non-zero in pertB
+    # Cols 80..119: active in pertA, silent (0.0) in pertB
+    pertA = np.hstack(
+        [
+            np.broadcast_to(const_vals, (50, 40)).copy(),
+            rng.uniform(1.0, 8.0, size=(50, 40)),
+            rng.uniform(1.0, 8.0, size=(50, 40)),
+        ]
+    )
+    pertB = np.hstack(
+        [
+            np.broadcast_to(const_vals, (150, 40)).copy(),
+            np.broadcast_to(const_vals, (150, 40)).copy(),
+            np.zeros((150, 40), dtype=np.float64),
+        ]
+    )
+    X = np.vstack([ctrl, pertA, pertB])
+    labels = np.array(["control"] * 60 + ["pertA"] * 50 + ["pertB"] * 150)
+    perm = rng.permutation(len(X))
+    adata = ad.AnnData(X[perm])
+    adata.var_names = [f"g{i}" for i in range(120)]
+    adata.obs["perturbation"] = labels[perm]
+
+    cfg = RunConfig(dataset="-", protocols=[], de_method="t-test", subsample=500, seed=0, min_cells=10, workers=1)
+    ctx = Context(Dataset(adata, cfg), cfg)
+    mr, vr, kr = ctx._moments("all_perturbed", "pertA")
+    md, vd, kd = _moments(ctx.reference().subset("pertA"))
+    assert kr == kd == 150
+    np.testing.assert_array_equal(vr, np.zeros(120))
+    np.testing.assert_array_equal(vr, vd)
+    np.testing.assert_array_equal(mr, md)
+
+    # Comparing constant control (all 0) against constant LOO reference must produce t=0, p=1 everywhere.
+    de = ctx.de("pertA", "control", "all_perturbed")
+    np.testing.assert_array_equal(de.statistic, np.zeros(120))
+    np.testing.assert_array_equal(de.pvalue, np.ones(120))

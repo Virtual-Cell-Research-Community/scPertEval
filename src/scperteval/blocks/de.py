@@ -57,8 +57,10 @@ stays the single source of truth — no method is privileged by name.
 def _moments(X):
     r"""Per-gene mean, sample variance, and cell count for a cell matrix.
 
-    Sparse- and dense-aware; uses :math:`\text{Var}(X) = E[X^2] - E[X]^2`
-    with Bessel's correction.
+    Sparse- and dense-aware; computes two-pass centered moments in ``float64``
+    with Bessel's correction (and exact ``0.0`` variance on constant columns)
+    so ``float32`` inputs and constant non-zero profiles never suffer
+    ``E[X^2] - E[X]^2`` catastrophic cancellation.
 
     Parameters
     ----------
@@ -68,22 +70,60 @@ def _moments(X):
     Returns
     -------
     mean : numpy.ndarray, shape ``(G,)``
-        Per-gene sample mean.
+        Per-gene ``float64`` sample mean.
     variance : numpy.ndarray, shape ``(G,)``
-        Per-gene sample variance (floored at 0).
+        Per-gene ``float64`` sample variance (floored at 0).
     n : int
         Number of cells.
     """
-    n = X.shape[0]
     if sp.issparse(X):
-        m = np.asarray(X.mean(0)).ravel()
-        msq = np.asarray(X.multiply(X).mean(0)).ravel()
-    else:
-        X = np.asarray(X)
-        m = X.mean(0)
-        msq = (X * X).mean(0)
-    v = (msq - m * m) * (n / max(n - 1, 1))
-    return m, np.maximum(v, 0.0), n
+        n, g = X.shape
+        if n == 0:
+            return np.full(g, np.nan, dtype=np.float64), np.full(g, np.nan, dtype=np.float64), 0
+        Xr = X if isinstance(X, (sp.csr_matrix, sp.csr_array)) else X.tocsr()
+        if not Xr.has_canonical_format:
+            Xr = Xr.copy()
+            Xr.sum_duplicates()
+        if n == 1:
+            m = np.zeros(g, dtype=np.float64)
+            m[Xr.indices] = Xr.data.astype(np.float64, copy=False)
+            return m + 0.0, np.zeros(g, dtype=np.float64), 1
+        cols = Xr.indices
+        data = Xr.data.astype(np.float64, copy=False)
+        nnz_col = np.bincount(cols, minlength=g)
+        m = np.bincount(cols, weights=data, minlength=g) / n
+        if (nnz_col == n).any():
+            first_val = np.zeros(g, dtype=np.float64)
+            r0 = slice(Xr.indptr[0], Xr.indptr[1])
+            first_val[cols[r0]] = data[r0]
+            mismatch = np.bincount(cols, weights=(data != first_val[cols]), minlength=g)
+            const_nz = (nnz_col == n) & (mismatch == 0)
+            m[const_nz] = first_val[const_nz]
+        else:
+            const_nz = None
+        diff = data - m[cols]
+        zero_ss = np.where(nnz_col < n, (n - nnz_col) * (m * m), 0.0)
+        v = (np.bincount(cols, weights=diff * diff, minlength=g) + zero_ss) / (n - 1)
+        if const_nz is not None:
+            v[const_nz] = 0.0
+        return m + 0.0, np.maximum(v, 0.0), n
+
+    X64 = np.asarray(X, dtype=np.float64)
+    n, g = X64.shape
+    if n == 0:
+        return np.full(g, np.nan, dtype=np.float64), np.full(g, np.nan, dtype=np.float64), 0
+    if n == 1:
+        return X64.reshape(g).copy() + 0.0, np.zeros(g, dtype=np.float64), 1
+    m = X64.mean(axis=0)
+    const = X64.min(axis=0) == X64.max(axis=0)
+    if const.any():
+        m = m.copy()
+        m[const] = X64[0, const]
+    diff = X64 - m
+    v = np.einsum("ij,ij->j", diff, diff) / (n - 1)
+    if const.any():
+        v[const] = 0.0
+    return m + 0.0, np.maximum(v, 0.0), n
 
 
 def mejia_weights(score: np.ndarray, exp: float = 2.0) -> np.ndarray:
@@ -183,13 +223,26 @@ def ttest_from_moments(mt, vt, nt, mr, vr, nr) -> PerturbationDEResult:
     ~scperteval.types.PerturbationDEResult
         ``statistic`` is the Welch t-statistic; ``pvalue_adj`` is BH-adjusted.
     """
-    se2 = vt / nt + vr / nr
+    mt = np.asarray(mt, dtype=np.float64)
+    vt = np.asarray(vt, dtype=np.float64)
+    mr = np.asarray(mr, dtype=np.float64)
+    vr = np.asarray(vr, dtype=np.float64)
+    st = vt / nt
+    sr = vr / nr
+    se2 = st + sr
+    valid = np.isfinite(se2) & (se2 > 0.0)
+    se2_safe = np.where(valid, se2, 1.0)
     with np.errstate(divide="ignore", invalid="ignore"):
-        t = (mt - mr) / np.sqrt(se2)
-        df = se2**2 / ((vt / nt) ** 2 / max(nt - 1, 1) + (vr / nr) ** 2 / max(nr - 1, 1))
-    t = np.nan_to_num(t, nan=0.0, posinf=0.0, neginf=0.0)
-    df = np.where(np.isfinite(df) & (df > 0), df, 1.0)
-    pval = np.nan_to_num(2.0 * stats.t.sf(np.abs(t), df), nan=1.0)
+        raw_t = (mt - mr) / np.sqrt(se2_safe)
+        at = st / se2_safe
+        ar = sr / se2_safe
+        denom = at * at / max(nt - 1, 1) + ar * ar / max(nr - 1, 1)
+        raw_df = 1.0 / denom
+    # Zero standard error (both populations constant) has no studentized dispersion estimate:
+    # return t = 0, p = 1 deterministically rather than dividing by zero or ULP noise.
+    t = np.where(valid, np.nan_to_num(raw_t, nan=0.0, posinf=0.0, neginf=0.0), 0.0)
+    df = np.where(valid & np.isfinite(raw_df) & (raw_df > 0.0), raw_df, 1.0)
+    pval = np.where(valid, np.nan_to_num(2.0 * stats.t.sf(np.abs(t), df), nan=1.0), 1.0)
     return PerturbationDEResult(statistic=t, pvalue=pval, pvalue_adj=bh(pval))
 
 
