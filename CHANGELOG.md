@@ -61,6 +61,10 @@
 
 ### Fixed
 
+- `_moments()`, `ttest_from_moments()`, and cached leave-one-out reference moments now compute
+  two-pass centered `float64` sample variances (with exact `0.0` variance on constant columns and
+  explicit zero-standard-error handling), preventing `E[X^2] - E[X]^2` catastrophic cancellation
+  and `float32` ULP roulette on constant non-zero profiles.
 - `_de_scores(..., rank_by="significance")` now assigns tie-preserving dense ranks over
   `(pvalue_adj, |statistic|)` rather than breaking ties by gene index, keeping `de_auroc` and
   `de_auprc` invariant to gene column order and yielding exact chance performance on flat
