@@ -65,6 +65,8 @@ class PerturbationDEResult:
     pvalue: np.ndarray
     #: Benjamini-Hochberg adjusted p-values, shape ``(G,)``.
     pvalue_adj: np.ndarray
+    #: Signed per-gene effect size (``mean_target - mean_reference``; LFC on log1p data), shape ``(G,)``.
+    effect_size: np.ndarray | None = None
     #: Optional method-specific extras (e.g. ``{"u": u_statistic}`` for MWU).
     extra: dict = field(default_factory=dict)
 

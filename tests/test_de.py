@@ -175,6 +175,7 @@ def test_moment_capability_dispatches_through_cache():
         for p, de in zip(perts, results, strict=True):
             expected = ttest_from_moments(*ctx._moments("control", p), *ctx._moments("all_perturbed", p))
             assert np.allclose(de.statistic, expected.statistic, equal_nan=True)
+            assert np.allclose(de.effect_size, expected.effect_size, equal_nan=True)
     finally:
         DE_METHODS._items.pop("spy_moment", None)
 
@@ -337,3 +338,40 @@ def test_context_leave_one_out_reference_moments_avoid_cancellation():
     de = ctx.de("pertA", "control", "all_perturbed")
     np.testing.assert_array_equal(de.statistic, np.zeros(120))
     np.testing.assert_array_equal(de.pvalue, np.ones(120))
+
+
+def test_builtin_and_custom_de_methods_populate_mean_difference_effect_size():
+    """Every DE backend records ``effect_size = mean_target - mean_reference`` alongside ``statistic``."""
+    from scperteval.blocks.de import bh
+    from scperteval.context import Context
+    from scperteval.dataset import Dataset
+    from scperteval.types import PerturbationDEResult, RunConfig
+
+    rng = np.random.default_rng(5)
+    Xt = rng.normal(loc=2.5, scale=0.8, size=(40, 12))
+    Xr = rng.normal(loc=1.0, scale=0.5, size=(60, 12))
+    expected_effect = Xt.mean(0) - Xr.mean(0)
+
+    for name in ("t-test", "t-test_overestim_var", "MWU"):
+        res = DE_METHODS[name](Xt, Xr)
+        assert res.effect_size is not None
+        assert np.allclose(res.effect_size, expected_effect)
+        assert not np.allclose(res.effect_size, res.statistic)
+
+    @DE_METHODS.register("custom_no_effect", description="omits effect_size")
+    def _custom(target, reference):
+        stat = np.ones(target.shape[1])
+        pval = np.full(target.shape[1], 0.5)
+        return PerturbationDEResult(statistic=stat, pvalue=pval, pvalue_adj=bh(pval))
+
+    try:
+        adata = ad.AnnData(np.vstack([Xr, Xt]).astype(np.float64))
+        adata.var_names = [f"g{i}" for i in range(12)]
+        adata.obs["perturbation"] = ["control"] * len(Xr) + ["pertA"] * len(Xt)
+        cfg = RunConfig(dataset="-", protocols=[], de_method="custom_no_effect", subsample=200, seed=0, min_cells=10)
+        ctx = Context(Dataset(adata, cfg), cfg)
+        res = ctx.de("pertA", "gt_all_cells", "control")
+        assert res.effect_size is not None
+        assert np.allclose(res.effect_size, expected_effect)
+    finally:
+        DE_METHODS._items.pop("custom_no_effect", None)

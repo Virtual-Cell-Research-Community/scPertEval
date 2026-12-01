@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -213,6 +214,7 @@ class Context:
             statistic=res.statistic[keep],
             pvalue=res.pvalue[keep],
             pvalue_adj=res.pvalue_adj[keep],
+            effect_size=None if res.effect_size is None else res.effect_size[keep],
             extra=res.extra,
         )
 
@@ -231,8 +233,18 @@ class Context:
             # dispatch through the shared moment cache instead of recomputing from cells.
             from_moments = DE_METHODS.meta(method).get("from_moments")
             if from_moments is not None:
-                return from_moments(*self._moments(source, pert), *self._moments(reference, pert))
-            return DE_METHODS[method](self._de_cells(source, pert), self._de_cells(reference, pert))
+                mt, vt, nt = self._moments(source, pert)
+                mr, vr, nr = self._moments(reference, pert)
+                res = from_moments(mt, vt, nt, mr, vr, nr)
+                return res if res.effect_size is not None else replace(res, effect_size=mt - mr)
+            target_cells = self._de_cells(source, pert)
+            ref_cells = self._de_cells(reference, pert)
+            res = DE_METHODS[method](target_cells, ref_cells)
+            if res.effect_size is None:
+                mt, _, _ = _moments(target_cells)
+                mr, _, _ = _moments(ref_cells)
+                res = replace(res, effect_size=mt - mr)
+            return res
 
         if not (self._cacheable(source) and self._cacheable(reference)):
             return compute()

@@ -196,12 +196,19 @@ def bh(pvalue: np.ndarray) -> np.ndarray:
     return out
 
 
+def effect_values(result) -> np.ndarray:
+    """Signed per-gene effect size (``mean_target - mean_reference``), falling back to ``statistic`` when unset."""
+    eff = getattr(result, "effect_size", None)
+    return np.asarray(result.statistic if eff is None else eff, dtype=np.float64)
+
+
 def ttest_from_moments(mt, vt, nt, mr, vr, nr) -> PerturbationDEResult:
     """Welch's t-test from pre-computed per-gene moments (:func:`scanpy.tl.rank_genes_groups`'s convention).
 
     Accepts moments directly so the context can cache the reference's moments
     once and combine them cheaply for every perturbation. The ``statistic`` field
-    of the returned :class:`~scperteval.types.PerturbationDEResult` is the t-statistic.
+    of the returned :class:`~scperteval.types.PerturbationDEResult` is the t-statistic,
+    while ``effect_size`` stores the mean difference ``mt - mr`` (LFC on log1p data).
 
     Parameters
     ----------
@@ -221,19 +228,20 @@ def ttest_from_moments(mt, vt, nt, mr, vr, nr) -> PerturbationDEResult:
     Returns
     -------
     ~scperteval.types.PerturbationDEResult
-        ``statistic`` is the Welch t-statistic; ``pvalue_adj`` is BH-adjusted.
+        ``statistic`` is the Welch t-statistic, ``effect_size`` is ``mt - mr``, and ``pvalue_adj`` is BH-adjusted.
     """
     mt = np.asarray(mt, dtype=np.float64)
     vt = np.asarray(vt, dtype=np.float64)
     mr = np.asarray(mr, dtype=np.float64)
     vr = np.asarray(vr, dtype=np.float64)
+    effect = mt - mr
     st = vt / nt
     sr = vr / nr
     se2 = st + sr
     valid = np.isfinite(se2) & (se2 > 0.0)
     se2_safe = np.where(valid, se2, 1.0)
     with np.errstate(divide="ignore", invalid="ignore"):
-        raw_t = (mt - mr) / np.sqrt(se2_safe)
+        raw_t = effect / np.sqrt(se2_safe)
         at = st / se2_safe
         ar = sr / se2_safe
         denom = at * at / max(nt - 1, 1) + ar * ar / max(nr - 1, 1)
@@ -243,7 +251,7 @@ def ttest_from_moments(mt, vt, nt, mr, vr, nr) -> PerturbationDEResult:
     t = np.where(valid, np.nan_to_num(raw_t, nan=0.0, posinf=0.0, neginf=0.0), 0.0)
     df = np.where(valid & np.isfinite(raw_df) & (raw_df > 0.0), raw_df, 1.0)
     pval = np.where(valid, np.nan_to_num(2.0 * stats.t.sf(np.abs(t), df), nan=1.0), 1.0)
-    return PerturbationDEResult(statistic=t, pvalue=pval, pvalue_adj=bh(pval))
+    return PerturbationDEResult(statistic=t, pvalue=pval, pvalue_adj=bh(pval), effect_size=effect)
 
 
 @DE_METHODS.register(
@@ -312,4 +320,15 @@ def de_mwu(target, reference) -> PerturbationDEResult:
     u = sub["statistic"].to_numpy(dtype=np.float64)
     pval = np.nan_to_num(sub["p_value"].to_numpy(dtype=np.float64), nan=1.0)
     cliff = 2.0 * u / (nt * nr) - 1.0
-    return PerturbationDEResult(statistic=cliff, pvalue=pval, pvalue_adj=bh(pval), extra={"u": u})
+    effect = (
+        Xt.mean(0, dtype=np.float64) - Xr.mean(0, dtype=np.float64)
+        if nt > 0 and nr > 0
+        else np.full(ng, np.nan, dtype=np.float64)
+    )
+    return PerturbationDEResult(
+        statistic=cliff,
+        pvalue=pval,
+        pvalue_adj=bh(pval),
+        effect_size=effect,
+        extra={"u": u},
+    )
