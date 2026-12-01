@@ -92,11 +92,40 @@ def test_score_propagates_undefined_outcome_reason(dataset_adata, predictions_fa
     assert set(res.per_perturbation["undefined_reason"]) == {"constant_ground_truth"}
 
 
-def test_drf_records_beyond_perfect_reason():
-    protocol = Protocol("bounded", lambda *_: 0.0, representation="centroid", better="higher", perfect=1.0)
-    outcome = CALIBRATORS["drf"].per_pert({"positive": 0.8, "negative": 1.1}, protocol)
-    assert np.isnan(outcome.value)
-    assert outcome.undefined_reason == "negative_beyond_protocol_perfect"
+def test_drf_clamps_unbiased_estimates_beyond_perfect_without_censoring():
+    lower = Protocol("ustat", lambda *_: 0.0, representation="population", better="lower", perfect=0.0)
+    higher = Protocol("bounded", lambda *_: 0.0, representation="centroid", better="higher", perfect=1.0)
+
+    # Both controls slightly below 0 (null unbiased U-statistic draw) -> clamped to 0, DRF = 0.0 (not NaN)
+    both_neg = CALIBRATORS["drf"].per_pert({"positive": -0.002, "negative": -0.004}, lower)
+    assert both_neg.value == 0.0
+    assert both_neg.undefined_reason is None
+
+    # Continuity across neg = 0 when positive loses (pos > 0 >= neg): stays -1.0 instead of jumping to NaN
+    just_above = CALIBRATORS["drf"].per_pert({"positive": 0.05, "negative": 1e-8}, lower)
+    just_below = CALIBRATORS["drf"].per_pert({"positive": 0.05, "negative": -1e-8}, lower)
+    assert just_above.value == -1.0
+    assert just_below.value == -1.0
+
+    # Symmetric behavior for higher-is-better protocols
+    outcome_hi = CALIBRATORS["drf"].per_pert({"positive": 0.8, "negative": 1.1}, higher)
+    assert outcome_hi.value == -1.0
+    assert outcome_hi.undefined_reason is None
+
+
+def test_drf_null_ustatistic_retains_all_perturbations_with_zero_median():
+    protocol = Protocol("ustat", lambda *_: 0.0, representation="population", better="lower", perfect=0.0)
+    rng = np.random.default_rng(42)
+    values = np.asarray(
+        [
+            CALIBRATORS["drf"].per_pert({"positive": float(p), "negative": float(n)}, protocol).value
+            for p, n in zip(rng.normal(0.0, 0.01, 400), rng.normal(0.0, 0.01, 400), strict=True)
+        ]
+    )
+    assert np.isfinite(values).all()
+    agg = CALIBRATORS["drf"].aggregate(values)
+    assert agg["median"] == 0.0
+    assert abs(agg["mean"]) < 0.08
 
 
 # --- Ahlmann-Eltze et al. 2025: heg_space + l2 (const-ae's protocol, ported natively) ---

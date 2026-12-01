@@ -35,12 +35,13 @@ def _drf_per_pert(raws, p):
     pos, neg = raws["positive"], raws["negative"]
     if not np.isfinite(pos) or not np.isfinite(neg):
         return MetricOutcome(float("nan"), "non_finite_raw_metric")
-    beyond_perfect = neg > p.perfect if p.better == "higher" else neg < p.perfect
-    if beyond_perfect:
-        return MetricOutcome(float("nan"), "negative_beyond_protocol_perfect")
     if p.better == "higher":
+        pos = min(pos, p.perfect)
+        neg = min(neg, p.perfect)
         num, den = pos - neg, p.perfect - neg
     else:
+        pos = max(pos, p.perfect)
+        neg = max(neg, p.perfect)
         num, den = neg - pos, neg - p.perfect
     return MetricOutcome(float(np.clip(num / (den + 1e-6), -1.0, 1.0)))
 
