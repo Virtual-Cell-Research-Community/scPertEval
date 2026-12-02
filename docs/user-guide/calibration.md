@@ -30,7 +30,11 @@ $$
 $$
 
 where $s_{\text{optim}}$ is the protocol's ideal score (0 for distance metrics; set by the
-`perfect` field in the protocol spec) and $\xi > 0$ is a small stabilising constant.
+`perfect` field in the protocol spec) and $\xi = 10^{-6}$ is a small stabilising constant.
+Finite-sample estimates beyond $s_{\text{optim}}$ (for example, slightly negative unbiased
+U-statistic estimates on $\mathrm{MMD}^2$ or energy distance) are clamped at $s_{\text{optim}}$
+before forming the ratio rather than dropped, and per-perturbation $\operatorname{DRF}(a)$ is
+clipped to $[-1, 1]$ so near-zero denominators cannot dominate the cross-perturbation mean.
 The numerator is the recovered gap (how much the positive control beats the negative);
 the denominator is the total available dynamic range from baseline down to optimal.
 
