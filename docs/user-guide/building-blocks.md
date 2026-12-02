@@ -127,7 +127,8 @@ this — see `pca_for` in
 
 ## Add a DE method
 
-A DE method maps `(target_cells, reference_cells) -> PerturbationDEResult(statistic, pvalue, pvalue_adj)`.
+A DE method maps `(target_cells, reference_cells) -> PerturbationDEResult(statistic, pvalue, pvalue_adj, effect_size=...)`
+(`Context.de` fills `effect_size = mean_t - mean_r` automatically if a custom backend omits it).
 Register it with `@DE_METHODS.register` in [`src/scperteval/blocks/de.py`](https://github.com/Virtual-Cell-Research-Community/scPertEval/blob/main/src/scperteval/blocks/de.py) (the
 `bh` helper there BH-adjusts p-values):
 

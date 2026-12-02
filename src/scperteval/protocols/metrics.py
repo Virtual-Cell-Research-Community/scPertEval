@@ -28,7 +28,7 @@ import numpy as np
 from scipy.stats import spearmanr
 from sklearn.metrics import average_precision_score, explained_variance_score, r2_score, roc_auc_score
 
-from ..blocks.de import mejia_weights
+from ..blocks.de import effect_values, mejia_weights
 from ..blocks.spaces import SubsetSpace, resolve_space
 from ..types import MetricOutcome
 
@@ -68,9 +68,9 @@ ctx : Context
 
 _DE = """\
 gt : ~scperteval.types.PerturbationDEResult
-    Ground-truth DE result with signed ``statistic`` and ``pvalue_adj``.
+    Ground-truth DE result with signed ``statistic``, ``pvalue_adj``, and optional ``effect_size``.
 prediction : ~scperteval.types.PerturbationDEResult
-    Candidate DE result with signed ``statistic`` and ``pvalue_adj``.
+    Candidate DE result with signed ``statistic``, ``pvalue_adj``, and optional ``effect_size``.
 ctx : Context
     Unused; present for signature compatibility."""
 
@@ -660,15 +660,17 @@ _DE_RANKINGS = ("absolute_effect", "significance")
 
 
 def _de_check_finite(gt, prediction) -> MetricOutcome | None:
-    """Validate finiteness of DE statistics/p-values before computing a DE metric."""
+    """Validate finiteness of DE statistics, effect sizes, and p-values before computing a DE metric."""
     t_stat = np.asarray(gt.statistic, dtype=float)
     t_padj = np.asarray(gt.pvalue_adj, dtype=float)
-    if not (np.isfinite(t_stat).all() and np.isfinite(t_padj).all()):
+    t_eff = effect_values(gt)
+    if not (np.isfinite(t_stat).all() and np.isfinite(t_padj).all() and np.isfinite(t_eff).all()):
         return MetricOutcome(float("nan"), "non_finite_ground_truth_de_statistic")
     if hasattr(prediction, "statistic"):
         p_stat = np.asarray(prediction.statistic, dtype=float)
         p_padj = np.asarray(prediction.pvalue_adj, dtype=float)
-        if not (np.isfinite(p_stat).all() and np.isfinite(p_padj).all()):
+        p_eff = effect_values(prediction)
+        if not (np.isfinite(p_stat).all() and np.isfinite(p_padj).all() and np.isfinite(p_eff).all()):
             return MetricOutcome(float("nan"), "non_finite_prediction_de_statistic")
     elif not np.isfinite(np.asarray(prediction, dtype=float)).all():
         return MetricOutcome(float("nan"), "non_finite_prediction_de_statistic")
@@ -681,13 +683,15 @@ def _de_scores(result, rank_by: str = "significance") -> np.ndarray:
     For ``rank_by="significance"``, returns tie-preserving dense ranks over
     ``(pvalue_adj ASC, |statistic| DESC)`` so identical ``(pvalue_adj, |statistic|)``
     pairs stay tied (keeping ROC/PR curves invariant to gene column order).
+    For ``rank_by="absolute_effect"``, returns ``|effect_size|`` (``|mean_target - mean_reference|``,
+    falling back to ``|statistic|`` when ``effect_size`` is unset).
     """
     if rank_by not in _DE_RANKINGS:
         raise ValueError(f"unknown rank_by {rank_by!r}; expected {list(_DE_RANKINGS)}")
     if not hasattr(result, "statistic"):
         return np.asarray(result, dtype=float)
-    abs_stat = np.abs(np.asarray(result.statistic, dtype=float))
     if rank_by == "significance":
+        abs_stat = np.abs(np.asarray(result.statistic, dtype=float))
         if abs_stat.size == 0:
             return abs_stat
         padj = np.asarray(result.pvalue_adj, dtype=float)
@@ -700,7 +704,7 @@ def _de_scores(result, rank_by: str = "significance") -> np.ndarray:
         scores = np.empty(order.size, dtype=float)
         scores[order] = -np.cumsum(changed).astype(float)
         return scores
-    return abs_stat
+    return np.abs(effect_values(result))
 
 
 def _de_top_mask(scores: np.ndarray, k: int) -> np.ndarray:
@@ -734,7 +738,8 @@ def _de_positives(
     if rank_by == "significance":
         order = np.lexsort((candidates, -np.abs(stat[candidates]), pvals[candidates]))
     else:
-        order = np.lexsort((candidates, pvals[candidates], -np.abs(stat[candidates])))
+        eff = effect_values(result)
+        order = np.lexsort((candidates, pvals[candidates], -np.abs(eff[candidates])))
     out = np.zeros(len(stat), dtype=bool)
     out[candidates[order[:top_k]]] = True
     return out
@@ -896,16 +901,16 @@ def de_overlap_at_truth_size(
 def de_direction_concordance(
     gt, prediction, ctx, *, padj: float | None = 0.05, top_k: int | None = None, rank_by: str = "significance"
 ):
-    """Fraction of ground-truth positive DEGs with matching signed DE direction."""
+    """Fraction of ground-truth positive DEGs with matching signed DE effect direction."""
     invalid = _de_check_finite(gt, prediction)
     if invalid is not None:
         return invalid
     truth_pos = _de_positives(gt, padj=padj, top_k=top_k, rank_by=rank_by)
     if not truth_pos.any():
         return MetricOutcome(float("nan"), "no_ground_truth_positive_degs")
-    t_stat = np.asarray(gt.statistic, dtype=float)
-    p_stat = np.asarray(prediction.statistic, dtype=float)
-    return float(np.mean(np.sign(t_stat[truth_pos]) == np.sign(p_stat[truth_pos])))
+    t_eff = effect_values(gt)
+    p_eff = effect_values(prediction)
+    return float(np.mean(np.sign(t_eff[truth_pos]) == np.sign(p_eff[truth_pos])))
 
 
 @_metric("de", "higher", 1.0)
@@ -920,27 +925,29 @@ def de_spearman(
     top_k: int | None = None,
     rank_by: str = "significance",
 ):
-    """Spearman rank correlation between signed ground-truth and predicted DE statistics.
+    """Spearman rank correlation between signed ground-truth and predicted DE effect sizes.
 
-    Pass ``degs_only=True`` (with optional ``padj`` / ``top_k`` / ``rank_by``) to correlate over
-    ground-truth positive DEGs only while keeping ``Protocol.space`` as the gene universe.
+    Correlates ``effect_size`` (``mean_target - mean_reference``, falling back to ``statistic``
+    when unset). Pass ``degs_only=True`` (with optional ``padj`` / ``top_k`` / ``rank_by``) to
+    correlate over ground-truth positive DEGs only while keeping ``Protocol.space`` as the gene
+    universe.
     """
     invalid = _de_check_finite(gt, prediction)
     if invalid is not None:
         return invalid
-    t_stat = np.asarray(gt.statistic, dtype=float)
-    p_stat = np.asarray(prediction.statistic, dtype=float)
+    t_eff = effect_values(gt)
+    p_eff = effect_values(prediction)
     if degs_only:
         use = _de_positives(gt, padj=padj, top_k=top_k, rank_by=rank_by)
         if not use.any():
             return MetricOutcome(float("nan"), "no_ground_truth_positive_degs")
-        t_stat = t_stat[use]
-        p_stat = p_stat[use]
-    if np.ptp(t_stat) == 0:
+        t_eff = t_eff[use]
+        p_eff = p_eff[use]
+    if np.ptp(t_eff) == 0:
         return MetricOutcome(float("nan"), "constant_ground_truth_de_statistic")
-    if np.ptp(p_stat) == 0:
+    if np.ptp(p_eff) == 0:
         return 0.0
-    result: Any = spearmanr(t_stat, p_stat)
+    result: Any = spearmanr(t_eff, p_eff)
     return float(result.statistic)
 
 

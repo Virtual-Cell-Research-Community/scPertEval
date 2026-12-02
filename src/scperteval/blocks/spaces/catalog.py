@@ -20,6 +20,7 @@ from __future__ import annotations
 import numpy as np
 
 from ...dataset import to_dense
+from ..de import effect_values
 from .helpers import control_dispersion, pca_for, subset_pca_for, targeted_genes
 from .registry import OPS, SPACES, UndefinedSpace
 
@@ -35,7 +36,11 @@ def full(ctx):
 @SPACES.subset("top", default=50, description="top {v} genes by ground-truth effect size")
 def top(ctx, pert, k, *, reference: str = "all_perturbed"):
     """The k strongest ground-truth effect sizes for this perturbation, by absolute value."""
-    return np.argsort(-np.abs(ctx.de(pert, ctx.cfg.truth, reference).statistic))[:k]
+    eff = effect_values(ctx.de(pert, ctx.cfg.truth, reference))
+    candidates = np.flatnonzero(np.isfinite(eff))
+    if candidates.size == 0 or not np.any(eff[candidates] != 0):
+        return np.empty(0, dtype=int)
+    return candidates[np.argsort(-np.abs(eff[candidates]), kind="stable")[:k]]
 
 
 @SPACES.subset("degs", default=0.05, description="ground-truth DEGs at adjusted p < {v}")
@@ -60,7 +65,8 @@ def degs(
     if rank_by not in _DEG_RANKINGS:
         raise ValueError(f"unknown rank_by {rank_by!r}; expected {list(_DEG_RANKINGS)}")
     de = ctx.de(pert, ctx.cfg.truth, reference)
-    keep = np.isfinite(de.statistic) & np.isfinite(de.pvalue_adj)
+    primary = de.statistic if rank_by == "significance" else effect_values(de)
+    keep = np.isfinite(primary) & np.isfinite(de.pvalue_adj)
     if padj is not None:
         keep &= de.pvalue_adj < padj
     candidates = np.flatnonzero(keep)
@@ -69,7 +75,9 @@ def degs(
     if rank_by == "significance":
         order = np.lexsort((candidates, -np.abs(de.statistic[candidates]), de.pvalue_adj[candidates]))
     else:
-        order = np.lexsort((candidates, de.pvalue_adj[candidates], -np.abs(de.statistic[candidates])))
+        if padj is None and not np.any(primary[candidates] != 0):
+            return np.empty(0, dtype=int)
+        order = np.lexsort((candidates, de.pvalue_adj[candidates], -np.abs(primary[candidates])))
     return candidates[order[:top_k]]
 
 

@@ -178,3 +178,56 @@ def test_resolve_space_preserves_string_cache_key():
     assert sp_full.cache_key == "full"
     assert sp_full.is_subset is True
     assert sp_full.per_pert is False
+
+
+def test_top_and_effect_ranked_degs_select_large_lfc_over_low_variance_high_tstat():
+    """Effect-size panels must rank by |mean_target - mean_reference|, not Welch |t|."""
+    import anndata as ad
+
+    rng = np.random.default_rng(11)
+    n_ctrl, n_pert, ng = 120, 120, 8
+    ctrl = rng.normal(loc=1.0, scale=0.2, size=(n_ctrl, ng))
+    pert = rng.normal(loc=1.0, scale=0.2, size=(n_pert, ng))
+
+    # Gene 0: tiny biological shift (+0.15) with very low variance -> huge |t| (~35), tiny padj.
+    ctrl[:, 0] = 1.0 + rng.normal(0.0, 0.025, size=n_ctrl)
+    pert[:, 0] = 1.15 + rng.normal(0.0, 0.025, size=n_pert)
+    # Gene 1: large biological shift (+2.0) with high variance -> moderate |t| (~6), still padj < 0.05.
+    ctrl[:, 1] = 1.0 + rng.normal(0.0, 1.8, size=n_ctrl)
+    pert[:, 1] = 3.0 + rng.normal(0.0, 1.8, size=n_pert)
+
+    adata = ad.AnnData(np.vstack([ctrl, pert]).astype(np.float64))
+    adata.var_names = [f"g{i}" for i in range(ng)]
+    adata.obs["perturbation"] = ["control"] * n_ctrl + ["pertA"] * n_pert
+    cfg = make_cfg(truth="gt_all_cells", min_cells=10)
+    ctx = Context(Dataset(adata, cfg), cfg)
+
+    de = ctx.de("pertA", "gt_all_cells", "control")
+    assert abs(de.statistic[0]) > abs(de.statistic[1])
+    assert abs(de.effect_size[1]) > abs(de.effect_size[0])
+    assert de.pvalue_adj[0] < de.pvalue_adj[1] < 0.05
+
+    assert spaces.top(1, reference="control").select(ctx, "pertA").tolist() == [1]
+    assert spaces.degs(padj=0.05, top_k=1, rank_by="absolute_effect", reference="control").select(
+        ctx, "pertA"
+    ).tolist() == [1]
+    assert spaces.degs(padj=0.05, top_k=1, rank_by="significance", reference="control").select(
+        ctx, "pertA"
+    ).tolist() == [0]
+
+
+def test_top_space_handles_zero_and_non_finite_effects_cleanly():
+    from scperteval.types import PerturbationDEResult
+
+    ctx = _context()
+    for values in (np.zeros(60), np.full(60, np.nan), np.array([np.inf, -np.inf] + [0.0] * 58)):
+        fake = PerturbationDEResult(values, np.ones(60), np.ones(60), effect_size=values)
+        ctx.de = lambda pert, source, reference="all_perturbed", _r=fake: _r  # type: ignore[method-assign]
+        with pytest.raises(UndefinedSpace) as exc_info:
+            spaces.top(5).select(ctx, "pertA")
+        assert exc_info.value.reason == "empty_gene_space"
+
+    mixed = np.array([np.nan, np.inf, -2.5, 0.0, 1.0] + [np.nan] * 55)
+    fake_mixed = PerturbationDEResult(np.zeros(60), np.ones(60), np.ones(60), effect_size=mixed)
+    ctx.de = lambda pert, source, reference="all_perturbed": fake_mixed  # type: ignore[method-assign]
+    assert spaces.top(5).select(ctx, "pertA").tolist() == [2, 4, 3]

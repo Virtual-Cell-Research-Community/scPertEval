@@ -243,3 +243,47 @@ def test_rank_by_absolute_effect_remains_selectable():
     assert M.de_auroc(truth, pred, None, rank_by="absolute_effect") == pytest.approx(2.0 / 3.0)
     assert M.de_overlap(truth, pred, None, k=1, rank_by="significance") == pytest.approx(1.0)
     assert M.de_overlap(truth, pred, None, k=1, rank_by="absolute_effect") == pytest.approx(0.0)
+
+
+def test_effect_size_separates_lfc_from_welch_t_statistic_across_de_metrics():
+    """When effect_size (LFC) and Welch t-statistics diverge, effect-ranked metrics use effect_size."""
+    # Genes 0 & 1 are significant DEGs (padj < 0.05):
+    #   g0: tiny LFC (+0.1), huge t (+20)
+    #   g1: huge LFC (+3.0), moderate t (+4)
+    #   g2, g3: non-DE background
+    truth = PerturbationDEResult(
+        statistic=np.array([20.0, 4.0, 0.5, -0.2]),
+        pvalue=np.array([1e-12, 1e-4, 0.6, 0.8]),
+        pvalue_adj=np.array([1e-11, 2e-4, 0.8, 0.8]),
+        effect_size=np.array([0.1, 3.0, 0.05, -0.02]),
+    )
+    # Prediction gets LFC order right ([0.1, 3.0, ...]) while its t-stats swap g1 and g2 ([20, 1, 8, -0.2]).
+    pred_good_lfc = PerturbationDEResult(
+        statistic=np.array([20.0, 1.0, 8.0, -0.2]),
+        pvalue=np.array([1e-12, 0.3, 1e-6, 0.8]),
+        pvalue_adj=np.array([1e-11, 0.4, 2e-6, 0.8]),
+        effect_size=np.array([0.1, 3.0, 0.05, -0.02]),
+    )
+
+    # de_spearman correlates signed effect_size (1.0 on exact LFC match, even though t-stats disagree).
+    assert M.de_spearman(truth, pred_good_lfc, None) == pytest.approx(1.0)
+    assert M.de_spearman(truth, pred_good_lfc, None, degs_only=True) == pytest.approx(1.0)
+
+    # DES / overlap_at_truth_size (N=2): top-2 predicted by |effect_size| is {g0, g1} -> 1.0;
+    # top-2 predicted by significance is {g0, g2} -> 0.5.
+    assert M.de_overlap_at_truth_size(truth, pred_good_lfc, None, rank_by="absolute_effect") == pytest.approx(1.0)
+    assert M.de_overlap_at_truth_size(truth, pred_good_lfc, None, rank_by="significance") == pytest.approx(0.5)
+
+    # Top-1 positive DEG: g1 under absolute_effect, g0 under significance.
+    assert M.de_overlap(truth, pred_good_lfc, None, k=1, rank_by="absolute_effect") == pytest.approx(1.0)
+    assert M.de_jaccard(truth, pred_good_lfc, None, top_k=1, rank_by="absolute_effect") == pytest.approx(1.0)
+    assert M.de_jaccard(truth, pred_good_lfc, None, top_k=1, rank_by="significance") == pytest.approx(1.0)
+
+    # Zero-variance constant prediction shift (t collapsed to 0, non-zero positive effect_size) keeps sign +1.
+    zero_var_pred = PerturbationDEResult(
+        statistic=np.zeros(4),
+        pvalue=np.ones(4),
+        pvalue_adj=np.ones(4),
+        effect_size=np.array([0.1, 3.0, 0.0, 0.0]),
+    )
+    assert M.de_direction_concordance(truth, zero_var_pred, None) == pytest.approx(1.0)
