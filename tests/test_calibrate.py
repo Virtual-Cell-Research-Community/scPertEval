@@ -161,3 +161,38 @@ def test_miller_r2_and_weighted_protocols_resolve_and_calibrate(dataset_adata, c
         agg, rows, _ = _run(name, "drf", dataset_adata, cfg_factory())
         assert np.isfinite(agg["mean"]), name
         assert len(rows) == 4, name
+
+
+def test_pearson_pert_retains_weak_perturbations_with_zero_interpolated_delta():
+    import warnings
+
+    import anndata as ad
+
+    from scperteval.types import RunConfig
+
+    rng = np.random.default_rng(9)
+    ctrl = rng.normal(loc=1.5, scale=0.3, size=(40, 20))
+    # p_strong1 & p_strong2 have strong signal; p_weak1 & p_weak2 are identical to the pool mean so BH padj == 1 -> alpha == 0.
+    p_s1 = rng.normal(loc=4.0, scale=0.3, size=(30, 20))
+    p_s2 = -p_s1.copy()
+    p_w1 = np.zeros((30, 20))
+    p_w1[:15, 0] = 1e-4  # gt_half varies slightly so gt is non-constant; tech_dup is 0 == LOO pool mean -> padj == 1
+    p_w2 = p_w1.copy()
+    for arr in (ctrl, p_s1, p_s2, p_w1, p_w2):
+        arr[:, -1] = 0.0  # one unexpressed gene (p = 1.0), as in sparse scRNA-seq
+    adata = ad.AnnData(np.vstack([ctrl, p_s1, p_s2, p_w1, p_w2]))
+    adata.obs["perturbation"] = ["control"] * 40 + ["p_s1"] * 30 + ["p_s2"] * 30 + ["p_w1"] * 30 + ["p_w2"] * 30
+
+    cfg = RunConfig(dataset="-", protocols=[], subsample=400, seed=0, min_cells=10, workers=1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        agg, rows, _ = _run("pearson_pert", "drf", adata, cfg)
+    assert np.isfinite(agg["mean"])
+    by_pert = {r["perturbation"]: r for r in rows}
+    assert by_pert["p_w1"]["raw_positive"] == 0.0
+    assert np.isfinite(by_pert["p_w1"]["drf"])
+
+
+def test_rank_drf_uses_exact_mid_rank_for_global_mean(dataset_adata, cfg_factory):
+    _, rows, _ = _run("rank", "drf", dataset_adata, cfg_factory())
+    assert [r["raw_negative"] for r in rows] == [0.5] * len(rows)

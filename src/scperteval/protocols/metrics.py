@@ -22,10 +22,12 @@ Two protocol fields control what the metric receives:
 
 from __future__ import annotations
 
+import contextlib
+import threading
 from typing import Any
 
 import numpy as np
-from scipy.stats import spearmanr
+from scipy.stats import hypergeom, spearmanr
 from sklearn.metrics import average_precision_score, explained_variance_score, r2_score, roc_auc_score
 
 from ..blocks.de import effect_values, mejia_weights
@@ -142,6 +144,11 @@ def _within_unbiased(sq, n):
     return float(np.sqrt(sq).sum() / (n * (n - 1)))
 
 
+def _has_ground_truth_variance(arr: np.ndarray) -> bool:
+    """Whether a 1-D ground-truth profile has at least 2 finite elements and positive variance."""
+    return arr.size >= 2 and bool(np.ptp(arr) > 0 and np.var(arr) > 0)
+
+
 @_metric("centroid", "higher", 1.0)
 @_doc(params=_CENTROID)
 def pearson(gt, prediction, ctx):
@@ -159,9 +166,20 @@ def pearson(gt, prediction, ctx):
     Returns
     -------
     float
-        Pearson r in [-1, 1]; 1 is perfect.
+        Pearson r in [-1, 1]; 1 is perfect. Returns ``nan`` for constant or singleton
+        ground truth and ``0.0`` for a constant prediction against varying ground truth.
     """
-    return float(np.corrcoef(gt, prediction)[0, 1])
+    gt_arr = np.asarray(gt, dtype=np.float64)
+    pred_arr = np.asarray(prediction, dtype=np.float64)
+    if gt_arr.size < 2 or pred_arr.shape != gt_arr.shape:
+        return float("nan")
+    if not (np.isfinite(gt_arr).all() and np.isfinite(pred_arr).all()):
+        return float("nan")
+    if not _has_ground_truth_variance(gt_arr):
+        return float("nan")
+    if np.ptp(pred_arr) == 0 or np.var(pred_arr) <= 0:
+        return 0.0
+    return float(np.corrcoef(gt_arr, pred_arr)[0, 1])
 
 
 @_metric("centroid", "higher", 1.0)
@@ -176,14 +194,20 @@ def spearman(gt, prediction, ctx):
     Returns
     -------
     float
-        Spearman ρ in [-1, 1]; 1 is perfect. Returns ``nan`` for constant ground truth
-        and ``0.0`` for a constant prediction against varying ground truth.
+        Spearman ρ in [-1, 1]; 1 is perfect. Returns ``nan`` for constant or singleton
+        ground truth and ``0.0`` for a constant prediction against varying ground truth.
     """
-    if np.ptp(gt) == 0:
+    gt_arr = np.asarray(gt, dtype=np.float64)
+    pred_arr = np.asarray(prediction, dtype=np.float64)
+    if gt_arr.size < 2 or pred_arr.shape != gt_arr.shape:
         return float("nan")
-    if np.ptp(prediction) == 0:
+    if not (np.isfinite(gt_arr).all() and np.isfinite(pred_arr).all()):
+        return float("nan")
+    if not _has_ground_truth_variance(gt_arr):
+        return float("nan")
+    if np.ptp(pred_arr) == 0 or np.var(pred_arr) <= 0:
         return 0.0
-    result: Any = spearmanr(gt, prediction)
+    result: Any = spearmanr(gt_arr, pred_arr)
     return float(result.statistic)
 
 
@@ -202,13 +226,19 @@ def cosine(gt, prediction, ctx):
         Cosine similarity in [-1, 1]; 1 is perfect. Returns ``nan`` for a zero
         ground-truth vector and ``0.0`` for a zero prediction against non-zero ground truth.
     """
-    gt_norm = float(np.linalg.norm(gt))
+    gt_arr = np.asarray(gt, dtype=np.float64)
+    pred_arr = np.asarray(prediction, dtype=np.float64)
+    if gt_arr.size == 0 or pred_arr.shape != gt_arr.shape:
+        return float("nan")
+    if not (np.isfinite(gt_arr).all() and np.isfinite(pred_arr).all()):
+        return float("nan")
+    gt_norm = float(np.linalg.norm(gt_arr))
     if gt_norm == 0.0:
         return float("nan")
-    pred_norm = float(np.linalg.norm(prediction))
+    pred_norm = float(np.linalg.norm(pred_arr))
     if pred_norm == 0.0:
         return 0.0
-    return float(np.dot(gt, prediction) / (gt_norm * pred_norm))
+    return float(np.dot(gt_arr, pred_arr) / (gt_norm * pred_norm))
 
 
 @_metric("centroid", "higher", 1.0)
@@ -225,10 +255,6 @@ def squared_pearson(gt, prediction, ctx):
     float
         Squared Pearson r² in [0, 1]; 1 is perfect.
     """
-    if np.ptp(gt) == 0:
-        return float("nan")
-    if np.ptp(prediction) == 0:
-        return 0.0
     value = pearson(gt, prediction, ctx)
     return value * value
 
@@ -259,8 +285,17 @@ def r2(gt, prediction, ctx):
     -------
     float
         R² ≤ 1; 1 is perfect, 0 matches the mean baseline, negative is worse than it.
+        Returns ``nan`` for constant or singleton ground truth.
     """
-    return float(r2_score(gt, prediction))
+    gt_arr = np.asarray(gt, dtype=np.float64)
+    pred_arr = np.asarray(prediction, dtype=np.float64)
+    if gt_arr.size < 2 or pred_arr.shape != gt_arr.shape:
+        return float("nan")
+    if not (np.isfinite(gt_arr).all() and np.isfinite(pred_arr).all()):
+        return float("nan")
+    if not _has_ground_truth_variance(gt_arr):
+        return float("nan")
+    return float(r2_score(gt_arr, pred_arr))
 
 
 @_metric("centroid", "higher", 1.0)
@@ -275,9 +310,10 @@ def clipped_r2(gt, prediction, ctx):
     Returns
     -------
     float
-        Clipped R² in [0, 1]; 1 is perfect.
+        Clipped R² in [0, 1]; 1 is perfect. Returns ``nan`` for constant or singleton ground truth.
     """
-    return float(np.clip(r2(gt, prediction, ctx), 0.0, 1.0))
+    value = r2(gt, prediction, ctx)
+    return float("nan") if not np.isfinite(value) else float(np.clip(value, 0.0, 1.0))
 
 
 @_metric("centroid", "higher", 1.0)
@@ -292,9 +328,17 @@ def explained_variance(gt, prediction, ctx):
     Returns
     -------
     float
-        Explained variance ≤ 1; 1 is perfect.
+        Explained variance ≤ 1; 1 is perfect. Returns ``nan`` for constant or singleton ground truth.
     """
-    return float(explained_variance_score(gt, prediction))
+    gt_arr = np.asarray(gt, dtype=np.float64)
+    pred_arr = np.asarray(prediction, dtype=np.float64)
+    if gt_arr.size < 2 or pred_arr.shape != gt_arr.shape:
+        return float("nan")
+    if not (np.isfinite(gt_arr).all() and np.isfinite(pred_arr).all()):
+        return float("nan")
+    if not _has_ground_truth_variance(gt_arr):
+        return float("nan")
+    return float(explained_variance_score(gt_arr, pred_arr))
 
 
 @_metric("centroid", "lower", 0.0)
@@ -420,13 +464,25 @@ def weighted_pearson(gt, prediction, ctx, exp=2.0, *, reference: str = "all_pert
     Returns
     -------
     float
-        Weighted Pearson r in [-1, 1]; 1 is perfect. ``nan`` if either weighted variance is 0.
+        Weighted Pearson r in [-1, 1]; 1 is perfect. Returns ``nan`` for constant or singleton
+        ground truth (or zero weights) and ``0.0`` for a constant prediction against varying
+        ground truth.
     """
-    w = _mejia_space_weights(ctx, exp=exp, reference=reference)
-    d_gt, d_pred = gt - np.sum(w * gt), prediction - np.sum(w * prediction)
-    var_gt, var_pred = np.sum(w * d_gt**2), np.sum(w * d_pred**2)
-    if var_gt <= 0 or var_pred <= 0:
+    gt_arr = np.asarray(gt, dtype=np.float64)
+    pred_arr = np.asarray(prediction, dtype=np.float64)
+    if gt_arr.size < 2 or pred_arr.shape != gt_arr.shape:
         return float("nan")
+    if not (np.isfinite(gt_arr).all() and np.isfinite(pred_arr).all()):
+        return float("nan")
+    w = _mejia_space_weights(ctx, exp=exp, reference=reference)
+    if w.sum() <= 0 or not np.isfinite(w).all():
+        return float("nan")
+    d_gt, d_pred = gt_arr - np.sum(w * gt_arr), pred_arr - np.sum(w * pred_arr)
+    var_gt, var_pred = float(np.sum(w * d_gt**2)), float(np.sum(w * d_pred**2))
+    if np.ptp(gt_arr) == 0 or var_gt <= 0:
+        return float("nan")
+    if np.ptp(pred_arr) == 0 or var_pred <= 0:
+        return 0.0
     return float(np.sum(w * d_gt * d_pred) / np.sqrt(var_gt * var_pred))
 
 
@@ -451,12 +507,20 @@ def weighted_r2(gt, prediction, ctx, exp=2.0, *, reference: str = "all_perturbed
     Returns
     -------
     float
-        Weighted R² ≤ 1; 1 is perfect. ``nan`` if every weight is 0.
+        Weighted R² ≤ 1; 1 is perfect. ``nan`` if ground truth is constant/singleton or every weight is 0.
     """
-    w = _mejia_space_weights(ctx, exp=exp, reference=reference)
-    if w.sum() <= 0:
+    gt_arr = np.asarray(gt, dtype=np.float64)
+    pred_arr = np.asarray(prediction, dtype=np.float64)
+    if gt_arr.size < 2 or pred_arr.shape != gt_arr.shape:
         return float("nan")
-    return float(r2_score(gt, prediction, sample_weight=w))
+    if not (np.isfinite(gt_arr).all() and np.isfinite(pred_arr).all()):
+        return float("nan")
+    w = _mejia_space_weights(ctx, exp=exp, reference=reference)
+    if w.sum() <= 0 or not np.isfinite(w).all():
+        return float("nan")
+    if not _has_ground_truth_variance(gt_arr):
+        return float("nan")
+    return float(r2_score(gt_arr, pred_arr, sample_weight=w))
 
 
 @_metric("population", "lower", 0.0)
@@ -540,6 +604,7 @@ def unbiased_mmd_median(gt, prediction, ctx):
 
 
 _geomloss_cache: dict = {}
+_geomloss_lock = threading.Lock()
 
 
 @_metric("population", "lower", 0.0)
@@ -564,7 +629,8 @@ def sinkhorn_w2(gt, prediction, ctx, blur=0.05):
     -------
     float
         W2 distance >= 0; 0 is perfect.
-        Returns ``nan`` if either population is empty.
+        Returns ``nan`` if either population is empty or non-finite, and ``0.0`` when
+        both populations collapse to a single identical point.
     """
     if len(gt) == 0 or len(prediction) == 0:
         return float("nan")
@@ -577,15 +643,30 @@ def sinkhorn_w2(gt, prediction, ctx, blur=0.05):
             "(torch, geomloss). Install them with:  pip install 'scperteval[sinkhorn]'"
         ) from e
 
+    gt_arr = np.ascontiguousarray(gt, dtype=np.float32)
+    pred_arr = np.ascontiguousarray(prediction, dtype=np.float32)
+    if gt_arr.ndim != 2 or pred_arr.ndim != 2 or gt_arr.shape[1] == 0 or pred_arr.shape[1] != gt_arr.shape[1]:
+        return float("nan")
+    if not (np.isfinite(gt_arr).all() and np.isfinite(pred_arr).all()):
+        return float("nan")
+    mins = np.minimum(gt_arr.min(axis=0), pred_arr.min(axis=0))
+    maxs = np.maximum(gt_arr.max(axis=0), pred_arr.max(axis=0))
+    if float(np.linalg.norm(maxs - mins)) == 0.0:
+        return 0.0
+
     loss = _geomloss_cache.get(blur)
     if loss is None:
-        torch.set_num_threads(1)
-        loss = SamplesLoss(loss="sinkhorn", p=2, blur=blur, debias=True, backend="tensorized")
-        _geomloss_cache[blur] = loss
-    Xt = torch.as_tensor(np.ascontiguousarray(gt), dtype=torch.float32)
-    Yt = torch.as_tensor(np.ascontiguousarray(prediction), dtype=torch.float32)
-    a = torch.full((len(gt),), 1.0 / len(gt), dtype=torch.float32)
-    b = torch.full((len(prediction),), 1.0 / len(prediction), dtype=torch.float32)
+        with _geomloss_lock:
+            loss = _geomloss_cache.get(blur)
+            if loss is None:
+                with contextlib.suppress(RuntimeError):
+                    torch.set_num_threads(1)
+                loss = SamplesLoss(loss="sinkhorn", p=2, blur=blur, debias=True, backend="tensorized")
+                _geomloss_cache[blur] = loss
+    Xt = torch.as_tensor(gt_arr, dtype=torch.float32)
+    Yt = torch.as_tensor(pred_arr, dtype=torch.float32)
+    a = torch.full((len(gt_arr),), 1.0 / len(gt_arr), dtype=torch.float32)
+    b = torch.full((len(pred_arr),), 1.0 / len(pred_arr), dtype=torch.float32)
     with torch.no_grad():
         val = float(loss(a, Xt, b, Yt))
     return float(np.sqrt(max(2.0 * val, 0.0)))
@@ -606,7 +687,8 @@ def rank_retrieval(gt, prediction, ctx, transpose=False):
 
     where :math:`P_i` and :math:`G_j` are the predicted and ground-truth centroids.
     ``transpose_rank`` transposes the matrix first (each prediction ranked among all GTs).
-    Tie-breaking noise (seed 42) matches the DRF calibration convention.
+    Exact distance ties receive their analytical mid-rank so constant baselines score
+    ``0.5`` deterministically without row-order jitter.
 
     Parameters
     ----------
@@ -619,15 +701,18 @@ def rank_retrieval(gt, prediction, ctx, transpose=False):
     np.ndarray
         Per-perturbation normalised rank in [0, 1]; 0 is a perfect top-1 retrieval.
     """
-    G = np.vstack(gt)
-    P = np.vstack(prediction)
+    G = np.vstack(gt).astype(np.float64, copy=False)
+    P = np.vstack(prediction).astype(np.float64, copy=False)
     sq = _sq_dists(P, G)
     if transpose:
         sq = sq.T
     n = sq.shape[0]
-    noise = np.random.default_rng(42).uniform(0, 1e-12, size=sq.shape)
-    ranks = np.argsort(np.argsort(sq + noise, axis=0), axis=0)
-    return np.diag(ranks).astype(np.float64) / max(n - 1, 1)
+    if n <= 1:
+        return np.zeros(n, dtype=np.float64)
+    diag = np.diag(sq)
+    strictly_better = (sq < diag[None, :]).sum(axis=0)
+    equal = (sq == diag[None, :]).sum(axis=0)
+    return (strictly_better + 0.5 * (equal - 1)) / (n - 1)
 
 
 @_metric("centroid", "higher", 1.0, scope="dataset")
@@ -681,11 +766,12 @@ def _de_check_finite(gt, prediction) -> MetricOutcome | None:
 
 
 def _de_scores(result, rank_by: str = "significance") -> np.ndarray:
-    """Continuous per-gene scores whose descending order is the DE ranking.
+    """Continuous non-negative per-gene scores whose descending order is the DE ranking.
 
-    For ``rank_by="significance"``, returns tie-preserving dense ranks over
-    ``(pvalue_adj ASC, |statistic| DESC)`` so identical ``(pvalue_adj, |statistic|)``
-    pairs stay tied (keeping ROC/PR curves invariant to gene column order).
+    For ``rank_by="significance"``, returns tie-preserving dense descending scores over
+    ``(pvalue_adj ASC, |statistic| DESC)`` shifted so null genes (``pvalue_adj >= 1`` and
+    ``|statistic| == 0``) receive ``0.0`` and strictly stronger levels receive ``1.0, 2.0, ...``
+    (keeping ROC/PR curves and top-k selection invariant to gene column order).
     For ``rank_by="absolute_effect"``, returns ``|effect_size|`` (``|mean_target - mean_reference|``,
     falling back to ``|statistic|`` when ``effect_size`` is unset).
     """
@@ -704,16 +790,37 @@ def _de_scores(result, rank_by: str = "significance") -> np.ndarray:
         changed = np.empty(order.size, dtype=bool)
         changed[0] = False
         changed[1:] = (padj_s[1:] != padj_s[:-1]) | (abs_s[1:] != abs_s[:-1])
+        group = np.cumsum(changed)
+        max_group = int(group[-1])
+        null_tail = bool(padj_s[-1] >= 1.0 and abs_s[-1] == 0.0)
+        offset = 0.0 if null_tail else 1.0
         scores = np.empty(order.size, dtype=float)
-        scores[order] = -np.cumsum(changed).astype(float)
+        scores[order] = (max_group - group).astype(float) + offset
         return scores
     return np.abs(effect_values(result))
 
 
-def _de_top_mask(scores: np.ndarray, k: int) -> np.ndarray:
-    mask = np.zeros(len(scores), dtype=bool)
-    mask[np.argsort(-scores, kind="stable")[:k]] = True
-    return mask
+def _de_top_weights(scores: np.ndarray, k: int) -> np.ndarray:
+    """Order-invariant top-``k`` inclusion weights in ``[0, 1]``."""
+    n = len(scores)
+    weights = np.zeros(n, dtype=float)
+    if n == 0 or k <= 0:
+        return weights
+    if (n > 1 and np.ptp(scores) == 0) or not np.any(scores > 0):
+        return weights
+    positive = scores > 0
+    n_pos = int(positive.sum())
+    eff_k = min(k, n)
+    if n_pos <= eff_k:
+        weights[positive] = 1.0
+        return weights
+    threshold = float(np.partition(scores, -eff_k)[-eff_k])
+    strict = scores > threshold
+    tied = scores == threshold
+    remaining = eff_k - int(strict.sum())
+    weights[strict] = 1.0
+    weights[tied] = remaining / int(tied.sum())
+    return weights
 
 
 def _de_positives(
@@ -748,30 +855,28 @@ def _de_positives(
     return out
 
 
-def _de_pred_positives(
+def _de_pred_weights(
     prediction,
     *,
     padj: float | None = 0.05,
     top_k: int | None = None,
     rank_by: str = "significance",
 ) -> np.ndarray:
-    """Boolean mask of predicted positive DEGs: top-k when ``top_k`` is set, else ``pvalue_adj < padj``."""
+    """Predicted positive DEG inclusion weights without column-order tie-breaking."""
     if top_k is not None:
         scores = _de_scores(prediction, rank_by)
-        return _de_top_mask(scores, min(top_k, len(scores)))
+        return _de_top_weights(scores, min(top_k, len(scores)))
     if padj is None:
-        return np.ones(len(prediction.pvalue_adj), dtype=bool)
-    return np.asarray(prediction.pvalue_adj, dtype=float) < padj
+        return np.ones(len(prediction.pvalue_adj), dtype=float)
+    return (np.asarray(prediction.pvalue_adj, dtype=float) < padj).astype(float)
 
 
-def _binary_f1(truth: np.ndarray, prediction: np.ndarray, *, positive: bool = True) -> float:
-    expected = truth if positive else ~truth
-    observed = prediction if positive else ~prediction
-    tp = int(np.logical_and(expected, observed).sum())
-    fp = int(np.logical_and(~expected, observed).sum())
-    fn = int(np.logical_and(expected, ~observed).sum())
-    denom = 2 * tp + fp + fn
-    return 0.0 if denom == 0 else (2 * tp) / denom
+def _soft_binary_f1(truth: np.ndarray, pred_weights: np.ndarray, *, positive: bool = True) -> float:
+    t = truth.astype(float) if positive else (1.0 - truth.astype(float))
+    p = pred_weights if positive else (1.0 - pred_weights)
+    tp = float(np.dot(t, p))
+    denom = float(t.sum() + p.sum())
+    return 0.0 if denom == 0.0 else (2.0 * tp) / denom
 
 
 @_metric("de", "higher", 1.0)
@@ -875,9 +980,12 @@ def de_overlap(gt, prediction, ctx, k: int = 50, *, rank_by: str = "significance
     eff_k = min(k, truth_scores.size)
     if eff_k == 0:
         return MetricOutcome(float("nan"), "empty_gene_space")
-    top_truth = _de_top_mask(truth_scores, eff_k)
-    top_pred = _de_top_mask(pred_scores, eff_k)
-    return float(np.logical_and(top_truth, top_pred).sum() / eff_k)
+    w_truth = _de_top_weights(truth_scores, eff_k)
+    denom = float(w_truth.sum())
+    if denom == 0.0:
+        return MetricOutcome(float("nan"), "constant_ground_truth_de_statistic")
+    w_pred = _de_top_weights(pred_scores, eff_k)
+    return float(np.dot(w_truth, w_pred) / denom)
 
 
 @_metric("de", "higher", 1.0)
@@ -895,8 +1003,8 @@ def de_overlap_at_truth_size(
         return MetricOutcome(float("nan"), "no_ground_truth_positive_degs")
     if n == truth_pos.size:
         return MetricOutcome(float("nan"), "single_ground_truth_class")
-    pred_top = _de_top_mask(_de_scores(prediction, rank_by), n)
-    return float(np.logical_and(truth_pos, pred_top).sum() / n)
+    w_pred = _de_top_weights(_de_scores(prediction, rank_by), n)
+    return float(np.dot(truth_pos.astype(float), w_pred) / n)
 
 
 @_metric("de", "higher", 1.0)
@@ -966,8 +1074,8 @@ def de_recall(
     truth_pos = _de_positives(gt, padj=padj, top_k=top_k, rank_by=rank_by)
     if not truth_pos.any():
         return MetricOutcome(float("nan"), "no_ground_truth_positive_degs")
-    pred_pos = _de_pred_positives(prediction, padj=padj, top_k=top_k, rank_by=rank_by)
-    return float(np.logical_and(truth_pos, pred_pos).sum() / truth_pos.sum())
+    w_pred = _de_pred_weights(prediction, padj=padj, top_k=top_k, rank_by=rank_by)
+    return float(np.dot(truth_pos.astype(float), w_pred) / float(truth_pos.sum()))
 
 
 @_metric("de", "higher", 1.0)
@@ -982,11 +1090,12 @@ def de_precision(
     truth_pos = _de_positives(gt, padj=padj, top_k=top_k, rank_by=rank_by)
     if not truth_pos.any():
         return MetricOutcome(float("nan"), "no_ground_truth_positive_degs")
-    pred_pos = _de_pred_positives(prediction, padj=padj, top_k=top_k, rank_by=rank_by)
-    predicted = int(pred_pos.sum())
-    if predicted == 0:
+    w_pred = _de_pred_weights(prediction, padj=padj, top_k=top_k, rank_by=rank_by)
+    predicted = float(w_pred.sum())
+    if predicted == 0.0:
         return 0.0
-    return float(np.logical_and(truth_pos, pred_pos).sum() / predicted)
+    denom = float(min(top_k, truth_pos.size)) if top_k is not None else predicted
+    return float(np.dot(truth_pos.astype(float), w_pred) / denom)
 
 
 @_metric("de", "higher", 1.0)
@@ -999,8 +1108,8 @@ def de_f1(gt, prediction, ctx, *, padj: float | None = 0.05, top_k: int | None =
     truth_pos = _de_positives(gt, padj=padj, top_k=top_k, rank_by=rank_by)
     if not truth_pos.any():
         return MetricOutcome(float("nan"), "no_ground_truth_positive_degs")
-    pred_pos = _de_pred_positives(prediction, padj=padj, top_k=top_k, rank_by=rank_by)
-    return _binary_f1(truth_pos, pred_pos)
+    w_pred = _de_pred_weights(prediction, padj=padj, top_k=top_k, rank_by=rank_by)
+    return _soft_binary_f1(truth_pos, w_pred)
 
 
 @_metric("de", "higher", 1.0)
@@ -1017,8 +1126,10 @@ def de_macro_f1(
         return MetricOutcome(float("nan"), "no_ground_truth_positive_degs")
     if truth_pos.all():
         return MetricOutcome(float("nan"), "single_ground_truth_class")
-    pred_pos = _de_pred_positives(prediction, padj=padj, top_k=top_k, rank_by=rank_by)
-    return (_binary_f1(truth_pos, pred_pos, positive=True) + _binary_f1(truth_pos, pred_pos, positive=False)) / 2.0
+    w_pred = _de_pred_weights(prediction, padj=padj, top_k=top_k, rank_by=rank_by)
+    return (
+        _soft_binary_f1(truth_pos, w_pred, positive=True) + _soft_binary_f1(truth_pos, w_pred, positive=False)
+    ) / 2.0
 
 
 @_metric("de", "higher", 1.0)
@@ -1031,6 +1142,22 @@ def de_jaccard(
     if invalid is not None:
         return invalid
     truth_pos = _de_positives(gt, padj=padj, top_k=top_k, rank_by=rank_by)
-    pred_pos = _de_pred_positives(prediction, padj=padj, top_k=top_k, rank_by=rank_by)
-    union = int(np.logical_or(truth_pos, pred_pos).sum())
-    return 1.0 if union == 0 else float(np.logical_and(truth_pos, pred_pos).sum() / union)
+    w_pred = _de_pred_weights(prediction, padj=padj, top_k=top_k, rank_by=rank_by)
+    tied = (w_pred > 0.0) & (w_pred < 1.0)
+    if not tied.any():
+        inter = float(np.dot(truth_pos.astype(float), w_pred))
+        union = float(truth_pos.sum() + w_pred.sum() - inter)
+        return 1.0 if union == 0.0 else inter / union
+    strict = w_pred == 1.0
+    b = int(tied.sum())
+    r = round(float(w_pred[tied].sum()))
+    t_a = int(np.logical_and(truth_pos, strict).sum())
+    t_b = int(np.logical_and(truth_pos, tied).sum())
+    m = int(truth_pos.sum())
+    k_eff = int(strict.sum()) + r
+    h = np.arange(max(0, r - (b - t_b)), min(r, t_b) + 1)
+    probs = hypergeom.pmf(h, b, t_b, r)
+    inter = t_a + h
+    union = m + k_eff - inter
+    ratios = np.where(union == 0, 1.0, inter / union)
+    return float(np.dot(probs, ratios))

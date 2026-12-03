@@ -146,9 +146,43 @@ def test_scalar_metrics_attain_perfect_self_score(metric, perfect):
 def test_spearman_and_squared_pearson_constant_conventions():
     varying = np.array([0.0, 1.0, 2.0])
     constant = np.ones(3)
-    for metric in (M.spearman, M.squared_pearson):
+    singleton = np.array([1.0])
+    ctx = _WeightCtx(np.array([2.0, 1.0, 3.0]))
+    ctx_single = _WeightCtx(np.array([2.0]))
+    for metric in (M.pearson, M.spearman, M.squared_pearson):
         assert metric(varying, constant, None) == 0.0
         assert np.isnan(metric(constant, varying, None))
+        assert np.isnan(metric(singleton, singleton, None))
+    assert M.weighted_pearson(varying, constant, ctx) == 0.0
+    assert np.isnan(M.weighted_pearson(constant, varying, ctx))
+    assert np.isnan(M.weighted_pearson(singleton, singleton, ctx_single))
+    for metric in (M.r2, M.clipped_r2, M.explained_variance):
+        assert np.isnan(metric(constant, varying, None))
+        assert np.isnan(metric(constant, constant, None))
+        assert np.isnan(metric(singleton, singleton, None))
+    assert np.isnan(M.weighted_r2(constant, varying, ctx))
+    assert np.isnan(M.weighted_r2(singleton, singleton, ctx_single))
+
+
+def test_rank_retrieval_scores_tied_constant_baseline_at_exact_mid_rank():
+    rng = np.random.default_rng(12)
+    gt = [rng.normal(loc=i, size=16) for i in range(33)]
+    global_mean = np.mean(gt, axis=0)
+    pred = [global_mean.copy() for _ in range(33)]
+    ranks = M.rank_retrieval(gt, pred, None, transpose=False)
+    np.testing.assert_allclose(ranks, 0.5)
+    # Distinct predictions remain invariant to row permutation and match top-1 self-retrieval.
+    self_ranks = M.rank_retrieval(gt, [g.copy() for g in gt], None, transpose=False)
+    np.testing.assert_allclose(self_ranks, 0.0)
+
+
+def test_sinkhorn_w2_handles_zero_diameter_point_mass_without_crashing():
+    pytest.importorskip("geomloss")
+    zeros = np.zeros((16, 8), dtype=np.float32)
+    const = np.full((24, 8), 2.5, dtype=np.float32)
+    assert M.sinkhorn_w2(zeros, zeros.copy(), None) == 0.0
+    assert M.sinkhorn_w2(const, const[:10].copy(), None) == 0.0
+    assert M.sinkhorn_w2(zeros, const, None) > 0.0
 
 
 def test_cosine_handles_constant_and_zero_vectors():

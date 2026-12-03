@@ -61,6 +61,23 @@
 
 ### Fixed
 
+- `rank_retrieval()` (and `nir()`) now resolves exact distance ties via analytical mid-ranks rather
+  than seeded jitter, scoring tied constant baselines (`global_mean`) at exact `0.5` without
+  Monte Carlo or Jensen's-inequality downward bias in `rank` DRF calibration.
+- `pearson()` and `weighted_pearson()` now return `0.0` on constant/zero predictions against varying
+  ground truth (preventing weak perturbations with `interpolated == all_perturbed_mean` from being
+  censored as `NaN` in `pearson_pert*` DRF calibration), and `pearson()`, `spearman()`,
+  `squared_pearson()`, `weighted_pearson()`, `r2()`, `clipped_r2()`, `explained_variance()`, and
+  `weighted_r2()` return `NaN` cleanly on constant or singleton ground truth.
+- `sinkhorn_w2()` now returns `0.0` on identical zero-diameter point-mass populations instead of
+  raising `ValueError` inside `geomloss`'s `log(diameter)` schedule, and synchronises first-use
+  `SamplesLoss` initialisation across worker threads.
+- `de_overlap()`, `de_overlap_at_truth_size()`, and `top_k`-capped predicted DEG set metrics now
+  assign `0.0` weight to zero-evidence null genes and share tied boundary ranks analytically so
+  scores remain invariant to `adata.var_names` column order.
+- `Dataset._index()`, `Dataset.control_mean()`, and `src_interpolated()` now accumulate pseudobulk
+  means in `float64` without densifying sparse matrices, eliminating `float32` sum drift across
+  large perturbation cohorts.
 - `_moments()`, `ttest_from_moments()`, and cached leave-one-out reference moments now compute
   two-pass centered `float64` sample variances (with exact `0.0` variance on constant columns and
   explicit zero-standard-error handling), preventing `E[X^2] - E[X]^2` catastrophic cancellation

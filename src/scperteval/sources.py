@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .dataset import to_dense
+from .dataset import _mean64
 from .registry import Registry
 
 SOURCES = Registry("source")
@@ -127,6 +127,6 @@ def src_interpolated(ctx, pert):
     (leave-one-out)); blend toward the held-out replicate where the gene is significant, else
     toward the all-perturbed mean.
     """
-    tech = np.asarray(to_dense(ctx.ds.cells(pert, half="second"))).mean(0)
+    tech = _mean64(ctx.ds.cells(pert, half="second"))
     alpha = np.nan_to_num(1.0 - ctx.de(pert, "tech_dup", "all_perturbed").pvalue_adj, nan=0.0)
     return alpha * tech + (1.0 - alpha) * ctx.ds.all_perturbed_mean_except(pert)

@@ -209,6 +209,15 @@ def test_significance_ranking_preserves_ties_and_column_order_invariance():
     for truth in (truth_front, truth_back):
         assert M.de_auroc(truth, flat, None, rank_by="significance") == pytest.approx(0.5)
         assert M.de_auprc(truth, flat, None, rank_by="significance") == pytest.approx(2.0 / 5.0)
+        assert M.de_overlap(truth, flat, None, k=2, rank_by="significance") == pytest.approx(0.0)
+        assert M.de_overlap_at_truth_size(truth, flat, None, rank_by="significance") == pytest.approx(0.0)
+        assert M.de_precision(truth, flat, None, top_k=2, rank_by="significance") == pytest.approx(0.0)
+        assert M.de_recall(truth, flat, None, top_k=2, rank_by="significance") == pytest.approx(0.0)
+        assert M.de_f1(truth, flat, None, top_k=2, rank_by="significance") == pytest.approx(0.0)
+        assert M.de_jaccard(truth, flat, None, top_k=2, rank_by="significance") == pytest.approx(0.0)
+    flat_outcome = M.de_overlap(flat, flat, None, k=2, rank_by="significance")
+    assert isinstance(flat_outcome, MetricOutcome)
+    assert flat_outcome.undefined_reason == "constant_ground_truth_de_statistic"
 
     # Permuting gene order with underflow (padj=0), BH plateau (padj=1), and exact ties stays invariant.
     gt_stat = np.array([10.0, -6.0, 3.0, 0.5, 0.0, 0.0, -0.1, 0.2])
@@ -227,12 +236,14 @@ def test_significance_ranking_preserves_ties_and_column_order_invariance():
     assert scores[4] == scores[5] == scores[7]
 
     rng = np.random.default_rng(7)
+    base_overlap = M.de_overlap(truth, pred, None, k=3)
     for _ in range(10):
         perm = rng.permutation(len(gt_stat))
         t_perm = _de(gt_stat[perm], gt_padj[perm])
         p_perm = _de(pr_stat[perm], pr_padj[perm])
         assert M.de_auroc(t_perm, p_perm, None) == pytest.approx(base_auroc)
         assert M.de_auprc(t_perm, p_perm, None) == pytest.approx(base_auprc)
+        assert M.de_overlap(t_perm, p_perm, None, k=3) == pytest.approx(base_overlap)
 
 
 def test_rank_by_absolute_effect_remains_selectable():
