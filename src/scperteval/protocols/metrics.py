@@ -622,12 +622,21 @@ def rank_retrieval(gt, prediction, ctx, transpose=False):
     """
     G = np.vstack(gt).astype(np.float64, copy=False)
     P = np.vstack(prediction).astype(np.float64, copy=False)
-    sq = _sq_dists(P, G)
-    if transpose:
-        sq = sq.T
-    n = sq.shape[0]
+    n = G.shape[0]
     if n <= 1:
         return np.zeros(n, dtype=np.float64)
+    candidates = G if transpose else P
+    if np.all(candidates == candidates[:1]):
+        return np.full(n, 0.5, dtype=np.float64)
+    norms = np.einsum("ij,ij->i", candidates, candidates)
+    if np.unique(norms).size < n:
+        uniq_c, inv = np.unique(candidates, axis=0, return_inverse=True)
+        inv = inv.ravel()
+        sq = _sq_dists(P, uniq_c).T[inv] if transpose else _sq_dists(uniq_c, G)[inv]
+    else:
+        sq = _sq_dists(P, G)
+        if transpose:
+            sq = sq.T
     diag = np.diag(sq)
     strictly_better = (sq < diag[None, :]).sum(axis=0)
     equal = (sq == diag[None, :]).sum(axis=0)
