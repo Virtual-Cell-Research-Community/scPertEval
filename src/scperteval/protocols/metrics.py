@@ -813,9 +813,9 @@ def _expected_jaccard_one_side(m: int, k_eff: int, b_p: int, r_p: int, t_a: int,
 
     h = np.arange(max(0, r_p - (b_p - t_b)), min(r_p, t_b) + 1)
     probs = hypergeom.pmf(h, b_p, t_b, r_p)
-    inter = t_a + h
-    union = m + k_eff - inter
-    return float(np.dot(probs, np.where(union == 0, 1.0, inter / union)))
+    inter_arr = t_a + h
+    union_arr = m + k_eff - inter_arr
+    return float(np.dot(probs, np.where(union_arr == 0, 1.0, inter_arr / union_arr)))
 
 
 @_metric("de", "higher", 1.0)
