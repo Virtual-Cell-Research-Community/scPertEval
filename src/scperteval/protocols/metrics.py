@@ -561,8 +561,8 @@ def sinkhorn_w2(gt, prediction, ctx, blur=0.05):
     -------
     float
         W2 distance >= 0; 0 is perfect.
-        Returns ``nan`` if either population is empty or non-finite, and ``0.0`` when
-        both populations collapse to a single identical point.
+        Returns ``nan`` if either population is empty, and ``0.0`` when both
+        populations collapse to a single identical point.
     """
     if len(gt) == 0 or len(prediction) == 0:
         return float("nan")
@@ -577,13 +577,9 @@ def sinkhorn_w2(gt, prediction, ctx, blur=0.05):
 
     gt_arr = np.ascontiguousarray(gt, dtype=np.float32)
     pred_arr = np.ascontiguousarray(prediction, dtype=np.float32)
-    if gt_arr.ndim != 2 or pred_arr.ndim != 2 or gt_arr.shape[1] == 0 or pred_arr.shape[1] != gt_arr.shape[1]:
+    if gt_arr.shape[1] == 0:
         return float("nan")
-    if not (np.isfinite(gt_arr).all() and np.isfinite(pred_arr).all()):
-        return float("nan")
-    mins = np.minimum(gt_arr.min(axis=0), pred_arr.min(axis=0))
-    maxs = np.maximum(gt_arr.max(axis=0), pred_arr.max(axis=0))
-    if float(np.linalg.norm(maxs - mins)) == 0.0:
+    if np.all(gt_arr == gt_arr[:1]) and np.all(pred_arr == gt_arr[:1]):
         return 0.0
 
     loss = SamplesLoss(loss="sinkhorn", p=2, blur=blur, debias=True, backend="tensorized")

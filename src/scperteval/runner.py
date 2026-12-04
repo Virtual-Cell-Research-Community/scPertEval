@@ -205,20 +205,12 @@ def _finalize(p, calibrator, perts, raws_list, needed):
     return calibrator.aggregate(np.asarray([outcome.value for outcome in per_pert], dtype=float)), rows
 
 
-def _uses_sinkhorn(p: Protocol) -> bool:
-    if p.requires_extra == "sinkhorn":
-        return True
-    fn = getattr(p.metric, "func", p.metric)
-    return getattr(fn, "__name__", "") == "sinkhorn_w2"
-
-
-@contextlib.contextmanager
-def _worker_thread_limits(n_workers: int, *, preload_sinkhorn: bool = False):
-    """Cap BLAS/OpenMP and PyTorch intraop threads to 1 during multi-worker fan-out, restoring on exit."""
-    if n_workers <= 1:
-        yield
-        return
-    if preload_sinkhorn:
+def _parallel_map(fn, items, cfg, *, extra: str | None = None) -> list:
+    """Run ``fn`` across ``items``, capping worker BLAS/PyTorch threads to 1 when parallel."""
+    n_workers = _n_workers(cfg)
+    if n_workers <= 1 or len(items) <= 1:
+        return [fn(x) for x in items]
+    if extra == "sinkhorn":
         with contextlib.suppress(ModuleNotFoundError):
             import geomloss  # pyright: ignore[reportMissingImports]  # noqa: F401
             import torch as _torch  # pyright: ignore[reportMissingImports]  # noqa: F401
@@ -229,7 +221,8 @@ def _worker_thread_limits(n_workers: int, *, preload_sinkhorn: bool = False):
             if torch_mod is not None:
                 with contextlib.suppress(RuntimeError):
                     torch_mod.set_num_threads(1)
-            yield
+            with ThreadPoolExecutor(max_workers=n_workers) as pool:
+                return list(pool.map(fn, items))
     finally:
         if torch_mod is not None and prev_torch is not None:
             with contextlib.suppress(RuntimeError):
@@ -249,13 +242,7 @@ def _evaluate_per_perturbation(p: Protocol, ctx, candidates: dict[str, str]):
             return {name: MetricOutcome(float("nan"), error.reason) for name in candidates}
 
     perts = ctx.perturbations
-    n_workers = _n_workers(ctx.cfg)
-    with (
-        _worker_thread_limits(n_workers, preload_sinkhorn=_uses_sinkhorn(p)),
-        ThreadPoolExecutor(max_workers=n_workers) as pool,
-    ):
-        raws_list = list(pool.map(work, perts))
-    return perts, raws_list
+    return perts, _parallel_map(work, perts, ctx.cfg, extra=p.requires_extra)
 
 
 def _evaluate_dataset(p: Protocol, ctx, candidates: dict[str, str]):
@@ -330,9 +317,7 @@ def compute_de(ctx, *, target: str | None = None, reference: str = "all_perturbe
         d = ctx.de(pert, target, reference)
         return d.statistic, d.pvalue_adj
 
-    n_workers = _n_workers(ctx.cfg)
-    with _worker_thread_limits(n_workers), ThreadPoolExecutor(max_workers=n_workers) as pool:
-        res = list(pool.map(work, selected))
+    res = _parallel_map(work, selected, ctx.cfg)
     return np.vstack([r[0] for r in res]), np.vstack([r[1] for r in res])
 
 
