@@ -606,7 +606,8 @@ def rank_retrieval(gt, prediction, ctx, transpose=False):
 
     where :math:`P_i` and :math:`G_j` are the predicted and ground-truth centroids.
     ``transpose_rank`` transposes the matrix first (each prediction ranked among all GTs).
-    Tie-breaking noise (seed 42) matches the DRF calibration convention.
+    Exact distance ties receive their analytical mid-rank so constant baselines score
+    ``0.5`` deterministically without row-order jitter.
 
     Parameters
     ----------
@@ -619,15 +620,21 @@ def rank_retrieval(gt, prediction, ctx, transpose=False):
     np.ndarray
         Per-perturbation normalised rank in [0, 1]; 0 is a perfect top-1 retrieval.
     """
-    G = np.vstack(gt)
-    P = np.vstack(prediction)
-    sq = _sq_dists(P, G)
-    if transpose:
-        sq = sq.T
-    n = sq.shape[0]
-    noise = np.random.default_rng(42).uniform(0, 1e-12, size=sq.shape)
-    ranks = np.argsort(np.argsort(sq + noise, axis=0), axis=0)
-    return np.diag(ranks).astype(np.float64) / max(n - 1, 1)
+    G = np.vstack(gt).astype(np.float64, copy=False)
+    P = np.vstack(prediction).astype(np.float64, copy=False)
+    n = G.shape[0]
+    if n <= 1:
+        return np.zeros(n, dtype=np.float64)
+
+    candidates, queries = (G, P) if transpose else (P, G)
+    # Compute distances once per unique candidate so BLAS batching cannot split exact ties.
+    unique_candidates, inverse = np.unique(candidates, axis=0, return_inverse=True)
+    sq = _sq_dists(unique_candidates, queries)[inverse.ravel()]
+
+    diag = np.diag(sq)
+    strictly_better = (sq < diag[None, :]).sum(axis=0)
+    tied = (sq == diag[None, :]).sum(axis=0)
+    return (strictly_better + 0.5 * (tied - 1)) / (n - 1)
 
 
 @_metric("centroid", "higher", 1.0, scope="dataset")
