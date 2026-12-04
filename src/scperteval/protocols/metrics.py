@@ -550,9 +550,6 @@ def unbiased_mmd_median(gt, prediction, ctx):
     return float(xx + yy - 2.0 * k_xy.mean())
 
 
-_geomloss_cache: dict = {}
-
-
 @_metric("population", "lower", 0.0)
 @_doc(params=_POPULATION)
 def sinkhorn_w2(gt, prediction, ctx, blur=0.05):
@@ -575,7 +572,8 @@ def sinkhorn_w2(gt, prediction, ctx, blur=0.05):
     -------
     float
         W2 distance >= 0; 0 is perfect.
-        Returns ``nan`` if either population is empty.
+        Returns ``nan`` if either population is empty, and ``0.0`` when both
+        populations collapse to a single identical point.
     """
     if len(gt) == 0 or len(prediction) == 0:
         return float("nan")
@@ -588,15 +586,18 @@ def sinkhorn_w2(gt, prediction, ctx, blur=0.05):
             "(torch, geomloss). Install them with:  pip install 'scperteval[sinkhorn]'"
         ) from e
 
-    loss = _geomloss_cache.get(blur)
-    if loss is None:
-        torch.set_num_threads(1)
-        loss = SamplesLoss(loss="sinkhorn", p=2, blur=blur, debias=True, backend="tensorized")
-        _geomloss_cache[blur] = loss
-    Xt = torch.as_tensor(np.ascontiguousarray(gt), dtype=torch.float32)
-    Yt = torch.as_tensor(np.ascontiguousarray(prediction), dtype=torch.float32)
-    a = torch.full((len(gt),), 1.0 / len(gt), dtype=torch.float32)
-    b = torch.full((len(prediction),), 1.0 / len(prediction), dtype=torch.float32)
+    gt_arr = np.ascontiguousarray(gt, dtype=np.float32)
+    pred_arr = np.ascontiguousarray(prediction, dtype=np.float32)
+    if gt_arr.shape[1] == 0:
+        return float("nan")
+    if np.all(gt_arr == gt_arr[:1]) and np.all(pred_arr == gt_arr[:1]):
+        return 0.0
+
+    loss = SamplesLoss(loss="sinkhorn", p=2, blur=blur, debias=True, backend="tensorized")
+    Xt = torch.as_tensor(gt_arr, dtype=torch.float32)
+    Yt = torch.as_tensor(pred_arr, dtype=torch.float32)
+    a = torch.full((len(gt_arr),), 1.0 / len(gt_arr), dtype=torch.float32)
+    b = torch.full((len(pred_arr),), 1.0 / len(pred_arr), dtype=torch.float32)
     with torch.no_grad():
         val = float(loss(a, Xt, b, Yt))
     return float(np.sqrt(max(2.0 * val, 0.0)))
