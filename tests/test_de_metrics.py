@@ -209,6 +209,16 @@ def test_significance_ranking_preserves_ties_and_column_order_invariance():
     for truth in (truth_front, truth_back):
         assert M.de_auroc(truth, flat, None, rank_by="significance") == pytest.approx(0.5)
         assert M.de_auprc(truth, flat, None, rank_by="significance") == pytest.approx(2.0 / 5.0)
+        assert M.de_overlap(truth, flat, None, k=2, rank_by="significance") == pytest.approx(2.0 / 5.0)
+        assert M.de_overlap_at_truth_size(truth, flat, None, rank_by="significance") == pytest.approx(2.0 / 5.0)
+        assert M.de_precision(truth, flat, None, top_k=2, rank_by="significance") == pytest.approx(2.0 / 5.0)
+        assert M.de_recall(truth, flat, None, top_k=2, rank_by="significance") == pytest.approx(2.0 / 5.0)
+        assert M.de_f1(truth, flat, None, top_k=2, rank_by="significance") == pytest.approx(2.0 / 5.0)
+        # Hypergeometric expected Jaccard picking 2 of 5 against 2 positives: 0.1*1 + 0.6*(1/3) + 0.3*0 = 0.3
+        assert M.de_jaccard(truth, flat, None, top_k=2, rank_by="significance") == pytest.approx(0.3)
+    flat_outcome = M.de_overlap(flat, flat, None, k=2, rank_by="significance")
+    assert isinstance(flat_outcome, MetricOutcome)
+    assert flat_outcome.undefined_reason == "constant_ground_truth_de_statistic"
 
     # Permuting gene order with underflow (padj=0), BH plateau (padj=1), and exact ties stays invariant.
     gt_stat = np.array([10.0, -6.0, 3.0, 0.5, 0.0, 0.0, -0.1, 0.2])
@@ -287,3 +297,52 @@ def test_effect_size_separates_lfc_from_welch_t_statistic_across_de_metrics():
         effect_size=np.array([0.1, 3.0, 0.0, 0.0]),
     )
     assert M.de_direction_concordance(truth, zero_var_pred, None) == pytest.approx(1.0)
+
+
+def test_top_k_tie_sharing_and_edge_guards_are_permutation_and_scale_invariant():
+    # Ground truth has 1 strict DEG + 3 tied DEGs competing for 1 remaining top_k=2 slot, plus 2 background genes.
+    gt_stat = np.array([8.0, 4.0, -4.0, 4.0, 0.2, 0.0])
+    gt_padj = np.array([1e-6, 0.01, 0.01, 0.01, 0.8, 1.0])
+    pr_stat = np.array([7.0, 5.0, 2.0, 2.0, -0.1, 0.0])
+    pr_padj = np.array([1e-5, 0.02, 0.2, 0.2, 0.9, 1.0])
+    gt = _de(gt_stat, gt_padj)
+    pr = _de(pr_stat, pr_padj)
+
+    fns = [
+        partial(M.de_auroc, top_k=2),
+        partial(M.de_auprc, top_k=2),
+        partial(M.de_overlap, k=2),
+        partial(M.de_overlap_at_truth_size, top_k=2),
+        partial(M.de_recall, top_k=2),
+        partial(M.de_precision, top_k=2),
+        partial(M.de_f1, top_k=2),
+        partial(M.de_macro_f1, top_k=2),
+        partial(M.de_jaccard, top_k=2),
+    ]
+    baseline = [fn(gt, pr, None) for fn in fns]
+    rng = np.random.default_rng(13)
+    for _ in range(8):
+        perm = rng.permutation(len(gt_stat))
+        gt_p = _de(gt_stat[perm], gt_padj[perm])
+        pr_p = _de(pr_stat[perm], pr_padj[perm])
+        for fn, exp in zip(fns, baseline, strict=True):
+            assert fn(gt_p, pr_p, None) == pytest.approx(exp)
+
+    # Raw 1-D negative prediction score vectors (e.g. log-p-values) preserve exact monotone ranking.
+    gt_for_neg = _de([8.0, 5.0, 1.0, 0.5, 0.2, 0.1], [1e-6, 1e-4, 0.2, 0.5, 0.8, 0.9])
+    neg_scores = np.array([-0.001, -0.01, -1.0, -2.0, -5.0, -10.0])
+    assert M.de_overlap(gt_for_neg, neg_scores, None, k=2) == pytest.approx(1.0)
+
+    # Empty gene space and top_k Jaccard with zero significant truth DEGs return structured undefined outcomes.
+    empty = _de(np.empty(0), np.empty(0))
+    for fn in (M.de_spearman, M.de_jaccard, M.de_overlap):
+        out = fn(empty, empty, None)
+        assert isinstance(out, MetricOutcome) and out.undefined_reason == "empty_gene_space"
+    no_sig = _de(np.array([1.2, -0.8, 0.3]), np.array([0.4, 0.6, 0.9]))
+    out_jac = M.de_jaccard(no_sig, pr_p := _de(np.array([2.0, 1.0, 0.5]), np.array([0.01, 0.2, 0.8])), None, top_k=2)
+    assert isinstance(out_jac, MetricOutcome) and out_jac.undefined_reason == "no_ground_truth_positive_degs"
+
+    # padj=None direction concordance ignores exact-zero truth effects so flat zero vs zero is undefined.
+    flat3 = _de(np.zeros(3), np.ones(3))
+    out_dir = M.de_direction_concordance(flat3, flat3, None, padj=None)
+    assert isinstance(out_dir, MetricOutcome) and out_dir.undefined_reason == "no_ground_truth_positive_degs"
