@@ -17,7 +17,7 @@ import numpy as np
 from .blocks.de import DE_METHODS, _moments
 from .blocks.spaces import SubsetSpace, resolve_space
 from .caching import DatasetScope, _once, cached
-from .dataset import Dataset, to_dense
+from .dataset import Dataset, mean64, to_dense
 from .reference import Reference
 from .sources import SOURCES
 from .types import PerturbationDEResult, Protocol, RunConfig
@@ -179,7 +179,7 @@ class Context:
         if self.source_meta(source).get("provides") == "centroid":
             v = np.asarray(arr, dtype=np.float64).ravel()
         else:
-            v = np.asarray(to_dense(arr), dtype=np.float64).mean(0)
+            v = mean64(arr)
         if centering is not None:  # subtract a named centroid source; None = no centering
             v = v - self._centering_vector(centering, pert)
         return v
