@@ -625,22 +625,16 @@ def rank_retrieval(gt, prediction, ctx, transpose=False):
     n = G.shape[0]
     if n <= 1:
         return np.zeros(n, dtype=np.float64)
-    candidates = G if transpose else P
-    if np.all(candidates == candidates[:1]):
-        return np.full(n, 0.5, dtype=np.float64)
-    norms = np.einsum("ij,ij->i", candidates, candidates)
-    if np.unique(norms).size < n:
-        uniq_c, inv = np.unique(candidates, axis=0, return_inverse=True)
-        inv = inv.ravel()
-        sq = _sq_dists(P, uniq_c).T[inv] if transpose else _sq_dists(uniq_c, G)[inv]
-    else:
-        sq = _sq_dists(P, G)
-        if transpose:
-            sq = sq.T
+
+    candidates, queries = (G, P) if transpose else (P, G)
+    # Compute distances once per unique candidate so BLAS batching cannot split exact ties.
+    unique_candidates, inverse = np.unique(candidates, axis=0, return_inverse=True)
+    sq = _sq_dists(unique_candidates, queries)[inverse.ravel()]
+
     diag = np.diag(sq)
     strictly_better = (sq < diag[None, :]).sum(axis=0)
-    equal = (sq == diag[None, :]).sum(axis=0)
-    return (strictly_better + 0.5 * (equal - 1)) / (n - 1)
+    tied = (sq == diag[None, :]).sum(axis=0)
+    return (strictly_better + 0.5 * (tied - 1)) / (n - 1)
 
 
 @_metric("centroid", "higher", 1.0, scope="dataset")
