@@ -142,6 +142,10 @@ def _within_unbiased(sq, n):
     return float(np.sqrt(sq).sum() / (n * (n - 1)))
 
 
+def _is_constant(x) -> bool:
+    return len(x) < 2 or bool(np.ptp(x) == 0)
+
+
 @_metric("centroid", "higher", 1.0)
 @_doc(params=_CENTROID)
 def pearson(gt, prediction, ctx):
@@ -159,8 +163,13 @@ def pearson(gt, prediction, ctx):
     Returns
     -------
     float
-        Pearson r in [-1, 1]; 1 is perfect.
+        Pearson r in [-1, 1]; 1 is perfect. Returns ``nan`` for constant ground truth
+        and ``0.0`` for a constant prediction against varying ground truth.
     """
+    if _is_constant(gt):
+        return float("nan")
+    if _is_constant(prediction):
+        return 0.0
     return float(np.corrcoef(gt, prediction)[0, 1])
 
 
@@ -225,10 +234,6 @@ def squared_pearson(gt, prediction, ctx):
     float
         Squared Pearson r² in [0, 1]; 1 is perfect.
     """
-    if np.ptp(gt) == 0:
-        return float("nan")
-    if np.ptp(prediction) == 0:
-        return 0.0
     value = pearson(gt, prediction, ctx)
     return value * value
 
@@ -260,6 +265,8 @@ def r2(gt, prediction, ctx):
     float
         R² ≤ 1; 1 is perfect, 0 matches the mean baseline, negative is worse than it.
     """
+    if _is_constant(gt):
+        return float("nan")
     return float(r2_score(gt, prediction))
 
 
@@ -294,6 +301,8 @@ def explained_variance(gt, prediction, ctx):
     float
         Explained variance ≤ 1; 1 is perfect.
     """
+    if _is_constant(gt):
+        return float("nan")
     return float(explained_variance_score(gt, prediction))
 
 
@@ -425,8 +434,10 @@ def weighted_pearson(gt, prediction, ctx, exp=2.0, *, reference: str = "all_pert
     w = _mejia_space_weights(ctx, exp=exp, reference=reference)
     d_gt, d_pred = gt - np.sum(w * gt), prediction - np.sum(w * prediction)
     var_gt, var_pred = np.sum(w * d_gt**2), np.sum(w * d_pred**2)
-    if var_gt <= 0 or var_pred <= 0:
+    if _is_constant(gt) or not (var_gt > 0):
         return float("nan")
+    if _is_constant(prediction) or not (var_pred > 0):
+        return 0.0
     return float(np.sum(w * d_gt * d_pred) / np.sqrt(var_gt * var_pred))
 
 
@@ -454,7 +465,7 @@ def weighted_r2(gt, prediction, ctx, exp=2.0, *, reference: str = "all_perturbed
         Weighted R² ≤ 1; 1 is perfect. ``nan`` if every weight is 0.
     """
     w = _mejia_space_weights(ctx, exp=exp, reference=reference)
-    if w.sum() <= 0:
+    if not (w.sum() > 0) or _is_constant(gt):
         return float("nan")
     return float(r2_score(gt, prediction, sample_weight=w))
 
