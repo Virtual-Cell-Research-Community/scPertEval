@@ -135,3 +135,29 @@ def test_naming_sinkhorn_explicitly_raises_when_the_extra_is_missing(without_ext
 @needs_sinkhorn
 def test_all_includes_sinkhorn_when_the_extra_is_installed():
     assert [n for n in _names(["all"]) if n.startswith("sinkhorn_w2")]
+
+
+@needs_sinkhorn
+def test_sinkhorn_w2_handles_zero_diameter_point_mass_without_crashing():
+    zeros = np.zeros((16, 8), dtype=np.float32)
+    const = np.full((24, 8), 2.5, dtype=np.float32)
+    assert M.sinkhorn_w2(zeros, zeros.copy(), None) == 0.0
+    assert M.sinkhorn_w2(const, const[:10].copy(), None) == 0.0
+    assert M.sinkhorn_w2(zeros, const, None) > 0.0
+
+
+@needs_sinkhorn
+def test_parallel_sinkhorn_run_scopes_and_restores_caller_torch_threads(dataset_adata):
+    import torch
+
+    import scperteval as sp
+
+    prev = torch.get_num_threads()
+    try:
+        torch.set_num_threads(4)
+        prepared = sp.prepare(dataset_adata, ["sinkhorn_w2_pca_k=4"], subsample=200, seed=0, min_cells=10, workers=4)
+        res = sp.calibrate(prepared, "sinkhorn_w2_pca_k=4")
+        assert np.isfinite(res.aggregate["mean"])
+        assert torch.get_num_threads() == 4
+    finally:
+        torch.set_num_threads(prev)
