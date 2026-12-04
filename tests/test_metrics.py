@@ -146,9 +146,22 @@ def test_scalar_metrics_attain_perfect_self_score(metric, perfect):
 def test_spearman_and_squared_pearson_constant_conventions():
     varying = np.array([0.0, 1.0, 2.0])
     constant = np.ones(3)
-    for metric in (M.spearman, M.squared_pearson):
+    singleton = np.array([1.0])
+    ctx = _WeightCtx(np.array([2.0, 1.0, 3.0]))
+    ctx_single = _WeightCtx(np.array([2.0]))
+    for metric in (M.pearson, M.spearman, M.squared_pearson):
         assert metric(varying, constant, None) == 0.0
         assert np.isnan(metric(constant, varying, None))
+        assert np.isnan(metric(singleton, singleton, None))
+    assert M.weighted_pearson(varying, constant, ctx) == 0.0
+    assert np.isnan(M.weighted_pearson(constant, varying, ctx))
+    assert np.isnan(M.weighted_pearson(singleton, singleton, ctx_single))
+    for metric in (M.r2, M.clipped_r2, M.explained_variance):
+        assert np.isnan(metric(constant, varying, None))
+        assert np.isnan(metric(constant, constant, None))
+        assert np.isnan(metric(singleton, singleton, None))
+    assert np.isnan(M.weighted_r2(constant, varying, ctx))
+    assert np.isnan(M.weighted_r2(singleton, singleton, ctx_single))
 
 
 def test_cosine_handles_constant_and_zero_vectors():

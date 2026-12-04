@@ -142,6 +142,11 @@ def _within_unbiased(sq, n):
     return float(np.sqrt(sq).sum() / (n * (n - 1)))
 
 
+def _has_ground_truth_variance(arr: np.ndarray) -> bool:
+    """Whether a 1-D ground-truth profile has at least 2 finite elements and positive variance."""
+    return arr.size >= 2 and bool(np.ptp(arr) > 0 and np.var(arr) > 0)
+
+
 @_metric("centroid", "higher", 1.0)
 @_doc(params=_CENTROID)
 def pearson(gt, prediction, ctx):
@@ -159,9 +164,20 @@ def pearson(gt, prediction, ctx):
     Returns
     -------
     float
-        Pearson r in [-1, 1]; 1 is perfect.
+        Pearson r in [-1, 1]; 1 is perfect. Returns ``nan`` for constant or singleton
+        ground truth and ``0.0`` for a constant prediction against varying ground truth.
     """
-    return float(np.corrcoef(gt, prediction)[0, 1])
+    gt_arr = np.asarray(gt, dtype=np.float64)
+    pred_arr = np.asarray(prediction, dtype=np.float64)
+    if gt_arr.size < 2 or pred_arr.shape != gt_arr.shape:
+        return float("nan")
+    if not (np.isfinite(gt_arr).all() and np.isfinite(pred_arr).all()):
+        return float("nan")
+    if not _has_ground_truth_variance(gt_arr):
+        return float("nan")
+    if np.ptp(pred_arr) == 0 or np.var(pred_arr) <= 0:
+        return 0.0
+    return float(np.corrcoef(gt_arr, pred_arr)[0, 1])
 
 
 @_metric("centroid", "higher", 1.0)
@@ -176,14 +192,20 @@ def spearman(gt, prediction, ctx):
     Returns
     -------
     float
-        Spearman ρ in [-1, 1]; 1 is perfect. Returns ``nan`` for constant ground truth
-        and ``0.0`` for a constant prediction against varying ground truth.
+        Spearman ρ in [-1, 1]; 1 is perfect. Returns ``nan`` for constant or singleton
+        ground truth and ``0.0`` for a constant prediction against varying ground truth.
     """
-    if np.ptp(gt) == 0:
+    gt_arr = np.asarray(gt, dtype=np.float64)
+    pred_arr = np.asarray(prediction, dtype=np.float64)
+    if gt_arr.size < 2 or pred_arr.shape != gt_arr.shape:
         return float("nan")
-    if np.ptp(prediction) == 0:
+    if not (np.isfinite(gt_arr).all() and np.isfinite(pred_arr).all()):
+        return float("nan")
+    if not _has_ground_truth_variance(gt_arr):
+        return float("nan")
+    if np.ptp(pred_arr) == 0 or np.var(pred_arr) <= 0:
         return 0.0
-    result: Any = spearmanr(gt, prediction)
+    result: Any = spearmanr(gt_arr, pred_arr)
     return float(result.statistic)
 
 
@@ -202,13 +224,19 @@ def cosine(gt, prediction, ctx):
         Cosine similarity in [-1, 1]; 1 is perfect. Returns ``nan`` for a zero
         ground-truth vector and ``0.0`` for a zero prediction against non-zero ground truth.
     """
-    gt_norm = float(np.linalg.norm(gt))
+    gt_arr = np.asarray(gt, dtype=np.float64)
+    pred_arr = np.asarray(prediction, dtype=np.float64)
+    if gt_arr.size == 0 or pred_arr.shape != gt_arr.shape:
+        return float("nan")
+    if not (np.isfinite(gt_arr).all() and np.isfinite(pred_arr).all()):
+        return float("nan")
+    gt_norm = float(np.linalg.norm(gt_arr))
     if gt_norm == 0.0:
         return float("nan")
-    pred_norm = float(np.linalg.norm(prediction))
+    pred_norm = float(np.linalg.norm(pred_arr))
     if pred_norm == 0.0:
         return 0.0
-    return float(np.dot(gt, prediction) / (gt_norm * pred_norm))
+    return float(np.dot(gt_arr, pred_arr) / (gt_norm * pred_norm))
 
 
 @_metric("centroid", "higher", 1.0)
@@ -225,10 +253,6 @@ def squared_pearson(gt, prediction, ctx):
     float
         Squared Pearson r² in [0, 1]; 1 is perfect.
     """
-    if np.ptp(gt) == 0:
-        return float("nan")
-    if np.ptp(prediction) == 0:
-        return 0.0
     value = pearson(gt, prediction, ctx)
     return value * value
 
@@ -259,8 +283,17 @@ def r2(gt, prediction, ctx):
     -------
     float
         R² ≤ 1; 1 is perfect, 0 matches the mean baseline, negative is worse than it.
+        Returns ``nan`` for constant or singleton ground truth.
     """
-    return float(r2_score(gt, prediction))
+    gt_arr = np.asarray(gt, dtype=np.float64)
+    pred_arr = np.asarray(prediction, dtype=np.float64)
+    if gt_arr.size < 2 or pred_arr.shape != gt_arr.shape:
+        return float("nan")
+    if not (np.isfinite(gt_arr).all() and np.isfinite(pred_arr).all()):
+        return float("nan")
+    if not _has_ground_truth_variance(gt_arr):
+        return float("nan")
+    return float(r2_score(gt_arr, pred_arr))
 
 
 @_metric("centroid", "higher", 1.0)
@@ -275,9 +308,10 @@ def clipped_r2(gt, prediction, ctx):
     Returns
     -------
     float
-        Clipped R² in [0, 1]; 1 is perfect.
+        Clipped R² in [0, 1]; 1 is perfect. Returns ``nan`` for constant or singleton ground truth.
     """
-    return float(np.clip(r2(gt, prediction, ctx), 0.0, 1.0))
+    value = r2(gt, prediction, ctx)
+    return float("nan") if not np.isfinite(value) else float(np.clip(value, 0.0, 1.0))
 
 
 @_metric("centroid", "higher", 1.0)
@@ -292,9 +326,17 @@ def explained_variance(gt, prediction, ctx):
     Returns
     -------
     float
-        Explained variance ≤ 1; 1 is perfect.
+        Explained variance ≤ 1; 1 is perfect. Returns ``nan`` for constant or singleton ground truth.
     """
-    return float(explained_variance_score(gt, prediction))
+    gt_arr = np.asarray(gt, dtype=np.float64)
+    pred_arr = np.asarray(prediction, dtype=np.float64)
+    if gt_arr.size < 2 or pred_arr.shape != gt_arr.shape:
+        return float("nan")
+    if not (np.isfinite(gt_arr).all() and np.isfinite(pred_arr).all()):
+        return float("nan")
+    if not _has_ground_truth_variance(gt_arr):
+        return float("nan")
+    return float(explained_variance_score(gt_arr, pred_arr))
 
 
 @_metric("centroid", "lower", 0.0)
@@ -420,13 +462,25 @@ def weighted_pearson(gt, prediction, ctx, exp=2.0, *, reference: str = "all_pert
     Returns
     -------
     float
-        Weighted Pearson r in [-1, 1]; 1 is perfect. ``nan`` if either weighted variance is 0.
+        Weighted Pearson r in [-1, 1]; 1 is perfect. Returns ``nan`` for constant or singleton
+        ground truth (or zero weights) and ``0.0`` for a constant prediction against varying
+        ground truth.
     """
-    w = _mejia_space_weights(ctx, exp=exp, reference=reference)
-    d_gt, d_pred = gt - np.sum(w * gt), prediction - np.sum(w * prediction)
-    var_gt, var_pred = np.sum(w * d_gt**2), np.sum(w * d_pred**2)
-    if var_gt <= 0 or var_pred <= 0:
+    gt_arr = np.asarray(gt, dtype=np.float64)
+    pred_arr = np.asarray(prediction, dtype=np.float64)
+    if gt_arr.size < 2 or pred_arr.shape != gt_arr.shape:
         return float("nan")
+    if not (np.isfinite(gt_arr).all() and np.isfinite(pred_arr).all()):
+        return float("nan")
+    w = _mejia_space_weights(ctx, exp=exp, reference=reference)
+    if w.sum() <= 0 or not np.isfinite(w).all():
+        return float("nan")
+    d_gt, d_pred = gt_arr - np.sum(w * gt_arr), pred_arr - np.sum(w * pred_arr)
+    var_gt, var_pred = float(np.sum(w * d_gt**2)), float(np.sum(w * d_pred**2))
+    if np.ptp(gt_arr) == 0 or var_gt <= 0:
+        return float("nan")
+    if np.ptp(pred_arr) == 0 or var_pred <= 0:
+        return 0.0
     return float(np.sum(w * d_gt * d_pred) / np.sqrt(var_gt * var_pred))
 
 
@@ -451,12 +505,20 @@ def weighted_r2(gt, prediction, ctx, exp=2.0, *, reference: str = "all_perturbed
     Returns
     -------
     float
-        Weighted R² ≤ 1; 1 is perfect. ``nan`` if every weight is 0.
+        Weighted R² ≤ 1; 1 is perfect. ``nan`` if ground truth is constant/singleton or every weight is 0.
     """
-    w = _mejia_space_weights(ctx, exp=exp, reference=reference)
-    if w.sum() <= 0:
+    gt_arr = np.asarray(gt, dtype=np.float64)
+    pred_arr = np.asarray(prediction, dtype=np.float64)
+    if gt_arr.size < 2 or pred_arr.shape != gt_arr.shape:
         return float("nan")
-    return float(r2_score(gt, prediction, sample_weight=w))
+    if not (np.isfinite(gt_arr).all() and np.isfinite(pred_arr).all()):
+        return float("nan")
+    w = _mejia_space_weights(ctx, exp=exp, reference=reference)
+    if w.sum() <= 0 or not np.isfinite(w).all():
+        return float("nan")
+    if not _has_ground_truth_variance(gt_arr):
+        return float("nan")
+    return float(r2_score(gt_arr, pred_arr, sample_weight=w))
 
 
 @_metric("population", "lower", 0.0)
