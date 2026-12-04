@@ -62,7 +62,7 @@ class Dataset:
             h = len(shuffled) // 2
             self.halves[p] = (np.sort(shuffled[:h]), np.sort(shuffled[h:]))
             self.perturbations.append(p)
-            means.append(_mean64(self.adata.X[idx]))
+            means.append(mean64(self.adata.X[idx]))
         self._mean_matrix = np.vstack(means) if means else np.zeros((0, len(self.var_names)), dtype=np.float64)
         self._pert_row = {p: i for i, p in enumerate(self.perturbations)}
         self._mean_sum = self._mean_matrix.sum(0, dtype=np.float64)
@@ -103,7 +103,7 @@ class Dataset:
 
     def control_mean(self) -> np.ndarray:
         """Pseudobulk centroid of the control cells."""
-        return _mean64(self.adata.X[self.control_idx])
+        return mean64(self.adata.X[self.control_idx])
 
     def target_gene_indices(self, pert: str) -> np.ndarray:
         """Indices into ``var_names`` for the gene(s) targeted by ``pert``.
@@ -127,24 +127,13 @@ class Dataset:
         return np.sort(chosen)
 
 
-def _mean64(X) -> np.ndarray:
+def mean64(X) -> np.ndarray:
     """Per-gene float64 mean without densifying sparse matrices."""
-    n, g = X.shape
-    if n == 0:
-        return np.full(g, np.nan, dtype=np.float64)
+    if X.shape[0] == 0:
+        return np.full(X.shape[1], np.nan, dtype=np.float64)
     if sp.issparse(X):
-        Xr = X if isinstance(X, (sp.csr_matrix, sp.csr_array)) else X.tocsr()
-        if not Xr.has_canonical_format:
-            Xr = Xr.copy()
-            Xr.sum_duplicates()
-        return np.bincount(Xr.indices, weights=Xr.data.astype(np.float64, copy=False), minlength=g) / n
-    X64 = np.asarray(X, dtype=np.float64)
-    m = X64.mean(axis=0)
-    const = X64.min(axis=0) == X64.max(axis=0)
-    if const.any():
-        m = m.copy()
-        m[const] = X64[0, const]
-    return m + 0.0
+        return np.asarray(X.astype(np.float64, copy=False).sum(axis=0)).ravel() / X.shape[0]
+    return np.asarray(X).mean(axis=0, dtype=np.float64)
 
 
 def to_dense(X) -> np.ndarray:
