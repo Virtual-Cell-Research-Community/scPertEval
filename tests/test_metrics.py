@@ -51,6 +51,17 @@ def test_nir_is_one_minus_transpose_rank():
     assert np.allclose(M.nir(gt, pred, None), 1.0 - M.rank_retrieval(gt, pred, None, transpose=True))
 
 
+def test_rank_retrieval_scores_tied_constant_baseline_at_exact_mid_rank():
+    rng = np.random.default_rng(12)
+    gt = [rng.normal(loc=i, size=16) for i in range(33)]
+    global_mean = np.mean(gt, axis=0)
+    pred = [global_mean.copy() for _ in range(33)]
+    ranks = M.rank_retrieval(gt, pred, None, transpose=False)
+    np.testing.assert_allclose(ranks, 0.5)
+    self_ranks = M.rank_retrieval(gt, [g.copy() for g in gt], None, transpose=False)
+    np.testing.assert_allclose(self_ranks, 0.0)
+
+
 def test_r2_penalises_scale_error_where_pearson_does_not():
     """The reason to use R² over Pearson: correlation cannot see magnitude."""
     gt = np.array([2.0, 4.0, 6.0, 8.0])

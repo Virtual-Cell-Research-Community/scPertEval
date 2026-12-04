@@ -42,6 +42,11 @@ def test_drf_positive_for_real_signal(dataset_adata, cfg_factory):
         assert agg["mean"] > 0.0, name
 
 
+def test_rank_drf_uses_exact_mid_rank_for_global_mean(dataset_adata, cfg_factory):
+    _, rows, _ = _run("rank", "drf", dataset_adata, cfg_factory())
+    assert [r["raw_negative"] for r in rows] == [0.5] * len(rows)
+
+
 def test_bds_is_a_fraction(dataset_adata, cfg_factory):
     agg, rows, _ = _run("pearson_ctrl", "bds", dataset_adata, cfg_factory())
     assert 0.0 <= agg["bds"] <= 1.0
