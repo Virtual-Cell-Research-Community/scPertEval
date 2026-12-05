@@ -54,6 +54,7 @@ def test_de_metrics_attain_perfect_score_on_identical_results(metric):
         M.de_precision,
         M.de_f1,
         M.de_macro_f1,
+        M.de_jaccard,
     ],
 )
 def test_de_metrics_are_undefined_when_truth_has_no_positive_degs(metric):
@@ -333,14 +334,15 @@ def test_top_k_tie_sharing_and_edge_guards_are_permutation_and_scale_invariant()
     neg_scores = np.array([-0.001, -0.01, -1.0, -2.0, -5.0, -10.0])
     assert M.de_overlap(gt_for_neg, neg_scores, None, k=2) == pytest.approx(1.0)
 
-    # Empty gene space and top_k Jaccard with zero significant truth DEGs return structured undefined outcomes.
+    # Empty gene space and zero significant truth DEGs return structured undefined outcomes.
     empty = _de(np.empty(0), np.empty(0))
     for fn in (M.de_spearman, M.de_jaccard, M.de_overlap):
         out = fn(empty, empty, None)
         assert isinstance(out, MetricOutcome) and out.undefined_reason == "empty_gene_space"
     no_sig = _de(np.array([1.2, -0.8, 0.3]), np.array([0.4, 0.6, 0.9]))
-    out_jac = M.de_jaccard(no_sig, pr_p := _de(np.array([2.0, 1.0, 0.5]), np.array([0.01, 0.2, 0.8])), None, top_k=2)
-    assert isinstance(out_jac, MetricOutcome) and out_jac.undefined_reason == "no_ground_truth_positive_degs"
+    pr_p = _de(np.array([2.0, 1.0, 0.5]), np.array([0.01, 0.2, 0.8]))
+    for out_jac in (M.de_jaccard(no_sig, pr_p, None), M.de_jaccard(no_sig, pr_p, None, top_k=2)):
+        assert isinstance(out_jac, MetricOutcome) and out_jac.undefined_reason == "no_ground_truth_positive_degs"
 
     # padj=None direction concordance ignores exact-zero truth effects so flat zero vs zero is undefined.
     flat3 = _de(np.zeros(3), np.ones(3))

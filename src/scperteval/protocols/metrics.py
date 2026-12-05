@@ -1132,7 +1132,7 @@ def de_jaccard(
     if isinstance(w_t, MetricOutcome):
         return w_t
     m = round(float(w_t.sum()))
-    if top_k is not None and m == 0:
+    if m == 0:
         return MetricOutcome(float("nan"), "no_ground_truth_positive_degs")
     w_p = _de_pred_weights(prediction, padj=padj, top_k=top_k, rank_by=rank_by)
     strict_t = w_t == 1.0
