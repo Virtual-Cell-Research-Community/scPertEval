@@ -729,20 +729,32 @@ def _de_scores(result, rank_by: str = "significance") -> np.ndarray:
     return np.abs(effect_values(result))
 
 
-def _de_top_mask(scores: np.ndarray, k: int) -> np.ndarray:
-    mask = np.zeros(len(scores), dtype=bool)
-    mask[np.argsort(-scores, kind="stable")[:k]] = True
-    return mask
+def _de_top_weights(scores: np.ndarray, k: int) -> np.ndarray:
+    """Order-invariant top-``k`` inclusion weights in ``[0, 1]`` summing to ``min(k, len(scores))``."""
+    n = len(scores)
+    if n == 0 or k <= 0:
+        return np.zeros(n, dtype=float)
+    eff_k = min(k, n)
+    if eff_k == n:
+        return np.ones(n, dtype=float)
+    threshold = float(np.partition(scores, -eff_k)[-eff_k])
+    strict = scores > threshold
+    tied = scores == threshold
+    remaining = eff_k - int(strict.sum())
+    weights = np.zeros(n, dtype=float)
+    weights[strict] = 1.0
+    weights[tied] = remaining / int(tied.sum())
+    return weights
 
 
-def _de_positives(
+def _de_truth_weights(
     result,
     *,
     padj: float | None = 0.05,
     top_k: int | None = None,
     rank_by: str = "significance",
-) -> np.ndarray:
-    """Boolean mask of positive DEGs under optional ``padj`` threshold and ``top_k`` cap."""
+) -> np.ndarray | MetricOutcome:
+    """Order-invariant ground-truth positive DEG inclusion weights in ``[0, 1]``."""
     if padj is not None and not 0 < padj <= 1:
         raise ValueError("padj must be in (0, 1]")
     if top_k is not None and top_k <= 0:
@@ -750,47 +762,60 @@ def _de_positives(
     if rank_by not in _DE_RANKINGS:
         raise ValueError(f"unknown rank_by {rank_by!r}; expected {list(_DE_RANKINGS)}")
     stat = np.asarray(result.statistic, dtype=float)
+    n = len(stat)
+    if n == 0:
+        return MetricOutcome(float("nan"), "empty_gene_space")
     pvals = np.asarray(result.pvalue_adj, dtype=float)
-    mask = np.ones(len(stat), dtype=bool) if padj is None else (pvals < padj)
+    mask = np.ones(n, dtype=bool) if padj is None else (pvals < padj)
     if top_k is None:
-        return mask
+        return mask.astype(float)
+    scores = _de_scores(result, rank_by)
+    if padj is None and top_k < n and np.ptp(scores) == 0:
+        return MetricOutcome(float("nan"), "constant_ground_truth_de_statistic")
     candidates = np.flatnonzero(mask)
     if candidates.size <= top_k:
-        return mask
-    if rank_by == "significance":
-        order = np.lexsort((candidates, -np.abs(stat[candidates]), pvals[candidates]))
-    else:
-        eff = effect_values(result)
-        order = np.lexsort((candidates, pvals[candidates], -np.abs(eff[candidates])))
-    out = np.zeros(len(stat), dtype=bool)
-    out[candidates[order[:top_k]]] = True
+        return mask.astype(float)
+    out = np.zeros(n, dtype=float)
+    out[candidates] = _de_top_weights(scores[candidates], top_k)
     return out
 
 
-def _de_pred_positives(
+def _de_pred_weights(
     prediction,
     *,
     padj: float | None = 0.05,
     top_k: int | None = None,
     rank_by: str = "significance",
 ) -> np.ndarray:
-    """Boolean mask of predicted positive DEGs: top-k when ``top_k`` is set, else ``pvalue_adj < padj``."""
+    """Order-invariant predicted positive DEG inclusion weights in ``[0, 1]``."""
     if top_k is not None:
         scores = _de_scores(prediction, rank_by)
-        return _de_top_mask(scores, min(top_k, len(scores)))
+        return _de_top_weights(scores, top_k)
     if padj is None:
-        return np.ones(len(prediction.pvalue_adj), dtype=bool)
-    return np.asarray(prediction.pvalue_adj, dtype=float) < padj
+        return np.ones(len(prediction.pvalue_adj), dtype=float)
+    return (np.asarray(prediction.pvalue_adj, dtype=float) < padj).astype(float)
 
 
-def _binary_f1(truth: np.ndarray, prediction: np.ndarray, *, positive: bool = True) -> float:
-    expected = truth if positive else ~truth
-    observed = prediction if positive else ~prediction
-    tp = int(np.logical_and(expected, observed).sum())
-    fp = int(np.logical_and(~expected, observed).sum())
-    fn = int(np.logical_and(expected, ~observed).sum())
-    denom = 2 * tp + fp + fn
-    return 0.0 if denom == 0 else (2 * tp) / denom
+def _soft_binary_f1(w_truth: np.ndarray, w_pred: np.ndarray, *, positive: bool = True) -> float:
+    t = w_truth if positive else (1.0 - w_truth)
+    p = w_pred if positive else (1.0 - w_pred)
+    tp = float(np.dot(t, p))
+    denom = float(t.sum() + p.sum())
+    return 0.0 if denom == 0.0 else (2.0 * tp) / denom
+
+
+def _expected_jaccard_one_side(m: int, k_eff: int, b_p: int, r_p: int, t_a: int, t_b: int) -> float:
+    if b_p == 0:
+        inter = t_a
+        union = m + k_eff - inter
+        return 1.0 if union == 0 else inter / union
+    from scipy.stats import hypergeom
+
+    h = np.arange(max(0, r_p - (b_p - t_b)), min(r_p, t_b) + 1)
+    probs = hypergeom.pmf(h, b_p, t_b, r_p)
+    inter_arr = t_a + h
+    union_arr = m + k_eff - inter_arr
+    return float(np.dot(probs, np.where(union_arr == 0, 1.0, inter_arr / union_arr)))
 
 
 @_metric("de", "higher", 1.0)
@@ -819,13 +844,33 @@ def de_auprc(
     invalid = _de_check_finite(gt, prediction)
     if invalid is not None:
         return invalid
-    labels = _de_positives(gt, padj=padj, top_k=top_k, rank_by=rank_by)
-    if not labels.any():
+    w_t = _de_truth_weights(gt, padj=padj, top_k=top_k, rank_by=rank_by)
+    if isinstance(w_t, MetricOutcome):
+        return w_t
+    m = round(float(w_t.sum()))
+    if m == 0:
         return MetricOutcome(float("nan"), "no_ground_truth_positive_degs")
-    if labels.all():
+    if m == w_t.size:
         return MetricOutcome(float("nan"), "single_ground_truth_class")
     scores = _de_scores(prediction, rank_by)
-    return float(average_precision_score(labels, scores))
+    tied = (w_t > 0.0) & (w_t < 1.0)
+    if not tied.any():
+        return float(average_precision_score(w_t > 0.5, scores))
+    b = int(tied.sum())
+    r = round(float(w_t[tied].sum()))
+    pair_bt = (r * (r - 1)) / (b * (b - 1)) if b > 1 else 0.0
+    _, inv = np.unique(-scores, return_inverse=True)
+    inv = inv.ravel()
+    cum_n = np.cumsum(np.bincount(inv))
+    strict_mask = w_t == 1.0
+    cum_strict = np.cumsum(np.bincount(inv, weights=strict_mask.astype(float)))
+    cum_bt = np.cumsum(np.bincount(inv, weights=tied.astype(float)))
+    e_num = np.where(
+        strict_mask,
+        cum_strict[inv] + (r / b) * cum_bt[inv],
+        np.where(tied, (r / b) * (1.0 + cum_strict[inv]) + pair_bt * (cum_bt[inv] - 1.0), 0.0),
+    )
+    return float(np.sum(e_num / cum_n[inv]) / m)
 
 
 @_metric("de", "higher", 1.0)
@@ -854,11 +899,21 @@ def de_auroc(
     invalid = _de_check_finite(gt, prediction)
     if invalid is not None:
         return invalid
-    labels = _de_positives(gt, padj=padj, top_k=top_k, rank_by=rank_by)
-    if not labels.any() or labels.all():
+    w_t = _de_truth_weights(gt, padj=padj, top_k=top_k, rank_by=rank_by)
+    if isinstance(w_t, MetricOutcome):
+        return w_t
+    m = round(float(w_t.sum()))
+    if m == 0 or m == w_t.size:
         return MetricOutcome(float("nan"), "single_ground_truth_class")
     scores = _de_scores(prediction, rank_by)
-    return float(roc_auc_score(labels, scores))
+    tied = (w_t > 0.0) & (w_t < 1.0)
+    if not tied.any():
+        return float(roc_auc_score(w_t > 0.5, scores))
+    y_dup = np.concatenate([np.ones(w_t.size, dtype=int), np.zeros(w_t.size, dtype=int)])
+    s_dup = np.concatenate([scores, scores])
+    sw = np.concatenate([w_t, 1.0 - w_t])
+    keep = sw > 0.0
+    return float(roc_auc_score(y_dup[keep], s_dup[keep], sample_weight=sw[keep]))
 
 
 @_metric("de", "higher", 1.0)
@@ -894,9 +949,11 @@ def de_overlap(gt, prediction, ctx, k: int = 50, *, rank_by: str = "significance
     eff_k = min(k, truth_scores.size)
     if eff_k == 0:
         return MetricOutcome(float("nan"), "empty_gene_space")
-    top_truth = _de_top_mask(truth_scores, eff_k)
-    top_pred = _de_top_mask(pred_scores, eff_k)
-    return float(np.logical_and(top_truth, top_pred).sum() / eff_k)
+    if np.ptp(truth_scores) == 0:
+        return MetricOutcome(float("nan"), "constant_ground_truth_de_statistic")
+    w_truth = _de_top_weights(truth_scores, eff_k)
+    w_pred = _de_top_weights(pred_scores, eff_k)
+    return float(np.dot(w_truth, w_pred) / eff_k)
 
 
 @_metric("de", "higher", 1.0)
@@ -908,14 +965,16 @@ def de_overlap_at_truth_size(
     invalid = _de_check_finite(gt, prediction)
     if invalid is not None:
         return invalid
-    truth_pos = _de_positives(gt, padj=padj, top_k=top_k, rank_by=rank_by)
-    n = int(truth_pos.sum())
+    w_t = _de_truth_weights(gt, padj=padj, top_k=top_k, rank_by=rank_by)
+    if isinstance(w_t, MetricOutcome):
+        return w_t
+    n = round(float(w_t.sum()))
     if n == 0:
         return MetricOutcome(float("nan"), "no_ground_truth_positive_degs")
-    if n == truth_pos.size:
+    if n == w_t.size:
         return MetricOutcome(float("nan"), "single_ground_truth_class")
-    pred_top = _de_top_mask(_de_scores(prediction, rank_by), n)
-    return float(np.logical_and(truth_pos, pred_top).sum() / n)
+    w_pred = _de_top_weights(_de_scores(prediction, rank_by), n)
+    return float(np.dot(w_t, w_pred) / n)
 
 
 @_metric("de", "higher", 1.0)
@@ -927,12 +986,17 @@ def de_direction_concordance(
     invalid = _de_check_finite(gt, prediction)
     if invalid is not None:
         return invalid
-    truth_pos = _de_positives(gt, padj=padj, top_k=top_k, rank_by=rank_by)
-    if not truth_pos.any():
-        return MetricOutcome(float("nan"), "no_ground_truth_positive_degs")
+    w_t = _de_truth_weights(gt, padj=padj, top_k=top_k, rank_by=rank_by)
+    if isinstance(w_t, MetricOutcome):
+        return w_t
     t_eff = effect_values(gt)
     p_eff = effect_values(prediction)
-    return float(np.mean(np.sign(t_eff[truth_pos]) == np.sign(p_eff[truth_pos])))
+    if padj is None:
+        w_t = np.where(t_eff != 0.0, w_t, 0.0)
+    m = float(w_t.sum())
+    if m == 0.0:
+        return MetricOutcome(float("nan"), "no_ground_truth_positive_degs")
+    return float(np.dot(w_t, (np.sign(t_eff) == np.sign(p_eff)).astype(float)) / m)
 
 
 @_metric("de", "higher", 1.0)
@@ -958,9 +1022,14 @@ def de_spearman(
     if invalid is not None:
         return invalid
     t_eff = effect_values(gt)
+    if t_eff.size == 0:
+        return MetricOutcome(float("nan"), "empty_gene_space")
     p_eff = effect_values(prediction)
     if degs_only:
-        use = _de_positives(gt, padj=padj, top_k=top_k, rank_by=rank_by)
+        w_t = _de_truth_weights(gt, padj=padj, top_k=top_k, rank_by=rank_by)
+        if isinstance(w_t, MetricOutcome):
+            return w_t
+        use = w_t > 0.0
         if not use.any():
             return MetricOutcome(float("nan"), "no_ground_truth_positive_degs")
         t_eff = t_eff[use]
@@ -982,11 +1051,14 @@ def de_recall(
     invalid = _de_check_finite(gt, prediction)
     if invalid is not None:
         return invalid
-    truth_pos = _de_positives(gt, padj=padj, top_k=top_k, rank_by=rank_by)
-    if not truth_pos.any():
+    w_t = _de_truth_weights(gt, padj=padj, top_k=top_k, rank_by=rank_by)
+    if isinstance(w_t, MetricOutcome):
+        return w_t
+    m = float(w_t.sum())
+    if m == 0.0:
         return MetricOutcome(float("nan"), "no_ground_truth_positive_degs")
-    pred_pos = _de_pred_positives(prediction, padj=padj, top_k=top_k, rank_by=rank_by)
-    return float(np.logical_and(truth_pos, pred_pos).sum() / truth_pos.sum())
+    w_p = _de_pred_weights(prediction, padj=padj, top_k=top_k, rank_by=rank_by)
+    return float(np.dot(w_t, w_p) / m)
 
 
 @_metric("de", "higher", 1.0)
@@ -998,14 +1070,16 @@ def de_precision(
     invalid = _de_check_finite(gt, prediction)
     if invalid is not None:
         return invalid
-    truth_pos = _de_positives(gt, padj=padj, top_k=top_k, rank_by=rank_by)
-    if not truth_pos.any():
+    w_t = _de_truth_weights(gt, padj=padj, top_k=top_k, rank_by=rank_by)
+    if isinstance(w_t, MetricOutcome):
+        return w_t
+    if float(w_t.sum()) == 0.0:
         return MetricOutcome(float("nan"), "no_ground_truth_positive_degs")
-    pred_pos = _de_pred_positives(prediction, padj=padj, top_k=top_k, rank_by=rank_by)
-    predicted = int(pred_pos.sum())
-    if predicted == 0:
+    w_p = _de_pred_weights(prediction, padj=padj, top_k=top_k, rank_by=rank_by)
+    predicted = float(w_p.sum())
+    if predicted == 0.0:
         return 0.0
-    return float(np.logical_and(truth_pos, pred_pos).sum() / predicted)
+    return float(np.dot(w_t, w_p) / predicted)
 
 
 @_metric("de", "higher", 1.0)
@@ -1015,11 +1089,13 @@ def de_f1(gt, prediction, ctx, *, padj: float | None = 0.05, top_k: int | None =
     invalid = _de_check_finite(gt, prediction)
     if invalid is not None:
         return invalid
-    truth_pos = _de_positives(gt, padj=padj, top_k=top_k, rank_by=rank_by)
-    if not truth_pos.any():
+    w_t = _de_truth_weights(gt, padj=padj, top_k=top_k, rank_by=rank_by)
+    if isinstance(w_t, MetricOutcome):
+        return w_t
+    if float(w_t.sum()) == 0.0:
         return MetricOutcome(float("nan"), "no_ground_truth_positive_degs")
-    pred_pos = _de_pred_positives(prediction, padj=padj, top_k=top_k, rank_by=rank_by)
-    return _binary_f1(truth_pos, pred_pos)
+    w_p = _de_pred_weights(prediction, padj=padj, top_k=top_k, rank_by=rank_by)
+    return _soft_binary_f1(w_t, w_p)
 
 
 @_metric("de", "higher", 1.0)
@@ -1031,13 +1107,16 @@ def de_macro_f1(
     invalid = _de_check_finite(gt, prediction)
     if invalid is not None:
         return invalid
-    truth_pos = _de_positives(gt, padj=padj, top_k=top_k, rank_by=rank_by)
-    if not truth_pos.any():
+    w_t = _de_truth_weights(gt, padj=padj, top_k=top_k, rank_by=rank_by)
+    if isinstance(w_t, MetricOutcome):
+        return w_t
+    m = round(float(w_t.sum()))
+    if m == 0:
         return MetricOutcome(float("nan"), "no_ground_truth_positive_degs")
-    if truth_pos.all():
+    if m == w_t.size:
         return MetricOutcome(float("nan"), "single_ground_truth_class")
-    pred_pos = _de_pred_positives(prediction, padj=padj, top_k=top_k, rank_by=rank_by)
-    return (_binary_f1(truth_pos, pred_pos, positive=True) + _binary_f1(truth_pos, pred_pos, positive=False)) / 2.0
+    w_p = _de_pred_weights(prediction, padj=padj, top_k=top_k, rank_by=rank_by)
+    return (_soft_binary_f1(w_t, w_p, positive=True) + _soft_binary_f1(w_t, w_p, positive=False)) / 2.0
 
 
 @_metric("de", "higher", 1.0)
@@ -1049,7 +1128,36 @@ def de_jaccard(
     invalid = _de_check_finite(gt, prediction)
     if invalid is not None:
         return invalid
-    truth_pos = _de_positives(gt, padj=padj, top_k=top_k, rank_by=rank_by)
-    pred_pos = _de_pred_positives(prediction, padj=padj, top_k=top_k, rank_by=rank_by)
-    union = int(np.logical_or(truth_pos, pred_pos).sum())
-    return 1.0 if union == 0 else float(np.logical_and(truth_pos, pred_pos).sum() / union)
+    w_t = _de_truth_weights(gt, padj=padj, top_k=top_k, rank_by=rank_by)
+    if isinstance(w_t, MetricOutcome):
+        return w_t
+    m = round(float(w_t.sum()))
+    if m == 0:
+        return MetricOutcome(float("nan"), "no_ground_truth_positive_degs")
+    w_p = _de_pred_weights(prediction, padj=padj, top_k=top_k, rank_by=rank_by)
+    strict_t = w_t == 1.0
+    tied_t = (w_t > 0.0) & (w_t < 1.0)
+    strict_p = w_p == 1.0
+    tied_p = (w_p > 0.0) & (w_p < 1.0)
+    b_p = int(tied_p.sum())
+    r_p = round(float(w_p[tied_p].sum()))
+    k_eff = int(strict_p.sum()) + r_p
+    base_a = int(np.logical_and(strict_t, strict_p).sum())
+    base_b = int(np.logical_and(strict_t, tied_p).sum())
+    if not tied_t.any():
+        return _expected_jaccard_one_side(m, k_eff, b_p, r_p, base_a, base_b)
+    from scipy.stats import hypergeom
+
+    b_t = int(tied_t.sum())
+    r_t = round(float(w_t[tied_t].sum()))
+    c_a = int(np.logical_and(tied_t, strict_p).sum())
+    c_b = int(np.logical_and(tied_t, tied_p).sum())
+    total = 0.0
+    for u in range(max(0, r_t - (b_t - c_a)), min(r_t, c_a) + 1):
+        pu = float(hypergeom.pmf(u, b_t, c_a, r_t))
+        rem_n = b_t - c_a
+        rem_r = r_t - u
+        for v in range(max(0, rem_r - (rem_n - c_b)), min(rem_r, c_b) + 1):
+            pv = float(hypergeom.pmf(v, rem_n, c_b, rem_r))
+            total += pu * pv * _expected_jaccard_one_side(m, k_eff, b_p, r_p, base_a + u, base_b + v)
+    return total
