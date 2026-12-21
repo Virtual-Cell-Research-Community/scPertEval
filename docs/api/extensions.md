@@ -59,6 +59,7 @@ DE backends, feature spaces, control sources, and calibrators.
     FeatureSpace
     SubsetSpace
     TransformSpace
+    PipedTransform
     UndefinedSpace
 ```
 
@@ -77,6 +78,7 @@ DE backends, feature spaces, control sources, and calibrators.
 
     DE_METHODS
     bh
+    mejia_weights
     ttest_from_moments
     de_ttest
     de_ttest_overestim

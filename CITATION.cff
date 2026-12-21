@@ -22,35 +22,39 @@ authors:
   - family-names: Schäfer
     given-names: Philipp S. L.
     affiliation: >-
-      Institute for Computational Biomedicine, Heidelberg University and Heidelberg University
-      Hospital
+      Heidelberg University, Faculty of Medicine Heidelberg, Institute for Computational
+      Biomedicine, Heidelberg, Germany
   - family-names: Reid
     given-names: Kendall A.
     affiliation: >-
-      Bioinformatics Program, Center for Biotechnology Education, Johns Hopkins University
+      Bioinformatics Program, Center for Biotechnology Education, Johns Hopkins University,
+      Baltimore, MD, USA
   - family-names: Boldyga
     given-names: Zach
-    affiliation: Independent Researcher
+    affiliation: Independent Researcher, USA
   - family-names: Aksu
     given-names: Ekin D.
     affiliation: >-
-      Department of Computational Molecular Biology, Max Planck Institute for Molecular Genetics
+      Department of Computational Molecular Biology, Max Planck Institute for Molecular Genetics,
+      Berlin, Germany
   - family-names: Hakem
     given-names: Hugo
     affiliation: >-
-      European Molecular Biology Laboratory, European Bioinformatics Institute (EMBL-EBI)
+      European Molecular Biology Laboratory, European Bioinformatics Institute (EMBL-EBI),
+      Hinxton, Cambridgeshire, U.K.
   - family-names: Saez-Rodriguez
     given-names: Julio
     affiliation: >-
-      Institute for Computational Biomedicine, Heidelberg University and Heidelberg University
-      Hospital
+      Heidelberg University, Faculty of Medicine Heidelberg, Institute for Computational
+      Biomedicine, Heidelberg, Germany; European Molecular Biology Laboratory, European
+      Bioinformatics Institute (EMBL-EBI), Hinxton, Cambridgeshire, U.K.
 preferred-citation:
   type: article
   title: Towards Principled Evaluation of Single-Cell Perturbation Prediction Models
   journal: bioRxiv
   year: 2026
   doi: 10.64898/2026.07.23.740433
-  url: "https://www.biorxiv.org/content/10.64898/2026.07.23.740433v1"
+  url: "https://doi.org/10.64898/2026.07.23.740433"
   authors:
     - family-names: Schäfer
       given-names: Philipp S. L.

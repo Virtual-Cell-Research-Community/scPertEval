@@ -15,9 +15,12 @@ scPertEval reads one preprocessed AnnData (`.h5ad`) per dataset. Only three thin
 Perturbations with at least `--min-cells` cells (default 30) are evaluated. Nothing else is
 needed — references, DE, and PCA are all recomputed in memory, so no `uns`/`obsm`/`layers` are read.
 
-**Sample datasets.** Seven preprocessed perturbation datasets are hosted in a Requester Pays GCS
-bucket and serve as a template for the format above. Downloads require a Google account and a
-billing-enabled Google Cloud project, which is billed for data transfer. With the
+**Sample datasets.** Public Perturb-seq screens can be downloaded freely without a cloud account
+from [scPerturb on Zenodo](https://zenodo.org/records/13350497) and log-normalized with Scanpy
+(see [Quick start](../index.md#quick-start) and [Preparing a dataset](../tutorials.md)). Seven
+pre-trimmed perturbation datasets are also hosted in a Requester Pays GCS bucket and serve as a
+template for the format above. GCS downloads require a Google account and a billing-enabled Google
+Cloud project, which is billed for data transfer. With the
 [gcloud CLI](https://cloud.google.com/sdk/docs/install) installed:
 
 ```bash
