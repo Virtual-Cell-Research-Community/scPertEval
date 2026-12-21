@@ -1,6 +1,11 @@
 # Datasets
 
-Seven preprocessed single-cell perturbation datasets are hosted in a
+Public Perturb-seq screens can be downloaded directly without a cloud account from
+[scPerturb on Zenodo](https://zenodo.org/records/13350497) and log-normalised in two lines of
+Scanpy (see [Quick start](../index.md#quick-start) and the
+[Preparing a dataset](../tutorials.md) tutorial).
+
+In addition, seven pre-trimmed, preprocessed single-cell perturbation datasets are hosted in a
 [Requester Pays](https://cloud.google.com/storage/docs/requester-pays) Google Cloud Storage bucket:
 
 ```

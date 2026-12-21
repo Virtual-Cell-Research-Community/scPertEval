@@ -22,7 +22,7 @@ Two protocol fields control what the metric receives:
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from scipy.stats import spearmanr
@@ -908,12 +908,12 @@ def de_auroc(
     scores = _de_scores(prediction, rank_by)
     tied = (w_t > 0.0) & (w_t < 1.0)
     if not tied.any():
-        return float(roc_auc_score(w_t > 0.5, scores))
+        return float(cast(float, roc_auc_score(w_t > 0.5, scores)))
     y_dup = np.concatenate([np.ones(w_t.size, dtype=int), np.zeros(w_t.size, dtype=int)])
     s_dup = np.concatenate([scores, scores])
     sw = np.concatenate([w_t, 1.0 - w_t])
     keep = sw > 0.0
-    return float(roc_auc_score(y_dup[keep], s_dup[keep], sample_weight=sw[keep]))
+    return float(cast(float, roc_auc_score(y_dup[keep], s_dup[keep], sample_weight=sw[keep])))
 
 
 @_metric("de", "higher", 1.0)

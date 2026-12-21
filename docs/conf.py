@@ -140,6 +140,7 @@ nitpick_ignore = [  # type: ignore
     ("py:class", "Dataset"),
     # Internal classes referenced in type hints but not given their own API page.
     ("py:class", "scperteval.reference.Reference"),
+    ("py:class", "scperteval.blocks.spaces.registry.PipedTransform"),
     ("py:class", "CacheStore"),
     ("py:class", "scperteval.context.CacheStore"),
     # NumPy-docstring type modifiers that are text, not resolvable classes.

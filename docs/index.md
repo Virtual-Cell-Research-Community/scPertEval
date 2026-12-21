@@ -1,5 +1,6 @@
 # scPertEval — Evaluation Protocols for Perturbation Sequencing
 
+[![Paper][paper-badge]][paper-link]
 [![Stars][stars-badge]][stars-link]
 [![PyPI][pypi-badge]][pypi-link]
 [![PyPI Downloads][pepy-badge]][pepy-link]
@@ -8,12 +9,17 @@
 [![Test][test-badge]][test-link]
 [![Build][build-badge]][build-link]
 
-scPertEval is a command-line tool for **experimenting with and sharing reference implementations of
-evaluation protocols** in single-cell perturbation studies.
+scPertEval is a toolkit for **experimenting with and sharing reference implementations of
+evaluation protocols** in single-cell perturbation studies, usable both as a **command-line
+interface** and as a **native Python API**.
 
 It is introduced in [*Towards Principled Evaluation of Single-Cell Perturbation Prediction
 Models*](https://doi.org/10.64898/2026.07.23.740433) {cite}`Schafer_2026` by Philipp S. L.
-Schäfer, Kendall A. Reid, Zach Boldyga, Ekin D. Aksu, Hugo Hakem, and Julio Saez-Rodriguez —
+Schäfer, Kendall A. Reid, Zach Boldyga, Ekin D. Aksu, Hugo Hakem, and Julio Saez-Rodriguez
+(reproducibility workflows at
+[scPertEval-reproducibility](https://github.com/Virtual-Cell-Research-Community/scPertEval-reproducibility);
+curated literature catalog at the
+[Perturbation Evaluation Atlas](https://saezlab.github.io/PerturbationEvaluationAtlas/)) —
 please cite it if you use this package.
 
 Evaluating predictions across a dataset's perturbations reduces to a single question: how
@@ -37,9 +43,38 @@ of protocols backs three commands:
 
 ## Quick start
 
+Install from PyPI, fetch a compact public Perturb-seq screen from
+[scPerturb on Zenodo](https://zenodo.org/records/13350497) (50 MB; no cloud account required),
+log-normalize counts, and calibrate protocols:
+
 ```bash
 pip install scperteval
-scperteval calibrate data/wessels23.h5ad -p all --de-method t-test
+
+mkdir -p data
+curl -L -o data/papalexi2021_raw.h5ad \
+  "https://zenodo.org/records/13350497/files/PapalexiSatija2021_eccite_arrayed_RNA.h5ad?download=1"
+
+python -c '
+import scanpy as sc
+adata = sc.read_h5ad("data/papalexi2021_raw.h5ad")
+sc.pp.normalize_total(adata, target_sum=1e4)
+sc.pp.log1p(adata)
+adata.write_h5ad("data/papalexi2021.h5ad")
+'
+
+scperteval calibrate data/papalexi2021.h5ad \
+  -p pearson_ctrl,mse,wmse_exp2,energy_distance_pca_k=50,de_overlap_k=50 \
+  --de-method t-test
+```
+
+Or run the same protocol directly in memory via the [Python API](user-guide/python-api.md):
+
+```python
+import scperteval as sp
+
+prep = sp.prepare("data/papalexi2021.h5ad", "pearson_ctrl")
+result = sp.calibrate(prep, "pearson_ctrl", de_method="t-test")
+result.aggregate  # {'mean': 0.488, 'median': 0.414}
 ```
 
 ::::{grid} 1 2 3 3
@@ -82,16 +117,18 @@ Browse the source code, open issues, or contribute a pull request.
 If you use scPertEval, please cite {cite}`Schafer_2026`.
 
 ```bibtex
-@unpublished{Schafer_2026,
-    author = {Schäfer, Philipp S. L. and Reid, Kendall A. and Boldyga, Zach
-              and Aksu, Ekin Deniz and Hakem, Hugo and Saez-Rodriguez, Julio},
-    title  = {Towards a Principled Evaluation of Single-Cell Perturbation
-              Response Prediction Models},
-    note   = {In preparation},
-    year   = {2026},
+@article{Schafer_2026_scPertEval,
+  author  = {Sch{\"a}fer, Philipp S. L. and Reid, Kendall A. and Boldyga, Zach and
+             Aksu, Ekin D. and Hakem, Hugo and Saez-Rodriguez, Julio},
+  title   = {Towards Principled Evaluation of Single-Cell Perturbation Prediction Models},
+  journal = {bioRxiv},
+  year    = {2026},
+  doi     = {10.64898/2026.07.23.740433},
 }
 ```
 
+[paper-badge]: https://img.shields.io/badge/paper-bioRxiv-b31b1b.svg
+[paper-link]: https://doi.org/10.64898/2026.07.23.740433
 [stars-badge]: https://img.shields.io/github/stars/Virtual-Cell-Research-Community/scPertEval?style=flat&logo=GitHub&color=yellow
 [stars-link]: https://github.com/Virtual-Cell-Research-Community/scPertEval/stargazers
 [pypi-badge]: https://img.shields.io/pypi/v/scperteval.svg

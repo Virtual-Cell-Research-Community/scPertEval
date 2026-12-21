@@ -154,7 +154,7 @@ class Space:
 
 
 class FeatureSpace:
-    """Base type for composable feature spaces accepted by :attr:`~scperteval.types.Protocol.space`."""
+    """Base type for composable feature spaces accepted by :class:`~scperteval.types.Protocol` ``space``."""
 
     @property
     def cache_key(self) -> Hashable:
@@ -221,7 +221,7 @@ class SubsetSpace(FeatureSpace):
 
 
 class TransformSpace(FeatureSpace):
-    """A feature space that replaces the gene axis (e.g. PCA), optionally restricted via :meth:`on`."""
+    """A feature space that replaces the gene axis (e.g. PCA), optionally restricted via :meth:`~TransformSpace.on`."""
 
     @property
     def is_subset(self) -> bool:
